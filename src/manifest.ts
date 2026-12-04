@@ -69,6 +69,14 @@ export const manifest: Manifest = {
         "itself when OpenSubtitles does not know your file.",
     },
     {
+      key: "readingSpeed",
+      type: "number",
+      title:
+        "Reading speed in characters per second. Lower keeps subtitles on screen " +
+        "longer. 0 leaves the timing as uploaded.",
+      default: process.env.READING_SPEED ?? "12",
+    },
+    {
       key: "unsynced",
       type: "checkbox",
       title: "Also offer subtitles that could not be synced",

@@ -36,6 +36,9 @@ already in sync. No more pressing the subtitle delay button every few minutes.
   subtitle drifts.
 - **Two sources of truth for timing.** A subtitle that OpenSubtitles has matched
   to your file by hash, or the subtitle track built into the video itself.
+- **Time to read.** A subtitle that disappears too fast for a slow reader stays
+  on screen longer, but never past the start of the next one. Two short lines
+  in quick succession are joined into one two-line subtitle.
 - **Works with image subtitles.** PGS and VobSub tracks on Blu-ray remuxes are
   used for their timing, so a remux with no text subtitles still works.
 - **Cheap on bandwidth.** For most MKV files the whole subtitle timeline comes
@@ -190,6 +193,7 @@ Changes to `.env` need a restart of the addon.
 | `MAX_PER_LANG` | `5` | How many subtitles to offer per language (1 to 20). |
 | `INCLUDE_UNSYNCED` | off | Also offer subtitles that could not be synced. |
 | `LABELS` | `iso` | `iso` or `verbose`. See [What you see in the player](#what-you-see-in-the-player). |
+| `READING_SPEED` | `12` | Reading speed in characters per second (5 to 30). Lower keeps subtitles on screen longer. `0` leaves the timing as uploaded. See [What you see in the player](#what-you-see-in-the-player). |
 | `FORMAT` | `srt` | `srt` or `vtt`. |
 | `TORBOX_API_KEY` | | Enables reference B. Leave empty to switch it off. |
 | `FFPROBE_PATH` | `ffprobe` | Path to ffprobe if it is not on the PATH. |
@@ -262,6 +266,24 @@ labels do not appear under "English".
 Subtitles are listed in this order: exact matches first, then the rest by
 quality (downloads, rating, trusted uploader). Machine-translated subtitles come
 last.
+
+### Time to read
+
+Many subtitle files are timed for fast readers. Before a subtitle is served,
+the addon checks every line against `READING_SPEED`, after the sync:
+
+- **Too short:** the subtitle stays on screen longer, until there was time to
+  read it. It always ends just before the next subtitle starts, so two
+  subtitles never show at once. Its start does not move.
+- **Too short, and the next one follows too soon:** if both are a single short
+  line, they become one subtitle with two lines, each starting with `- `. It
+  shows from the start of the first line to the end of the second, so the
+  first line stays up while the second is spoken.
+
+Subtitles with two lines already, subtitles placed at the top of the screen,
+and subtitles that overlap on purpose are never merged. At 12 characters per
+second a 42-character line needs 3.5 seconds; nothing is shown for less than
+1.2 seconds.
 
 ## Troubleshooting
 

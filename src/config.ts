@@ -19,6 +19,7 @@ export interface RawUserConfig {
   labels?: string;
   unsynced?: string;
   torboxApiKey?: string;
+  readingSpeed?: string;
 }
 
 export interface ResolvedConfig {
@@ -47,6 +48,11 @@ export interface ResolvedConfig {
    * file. Without it, only the OpenSubtitles anchor is available.
    */
   torboxApiKey: string | undefined;
+  /**
+   * Characters per second a viewer reads. Subtitles too short for this stay
+   * on screen longer, or are merged with a neighbour. 0 turns that off.
+   */
+  readingSpeed: number;
   /** How many stretches of the file to sample. */
   embeddedWindows: number;
   /** How long each stretch is. Traffic is roughly windows x seconds x bitrate. */
@@ -103,9 +109,21 @@ export function resolveConfig(raw: RawUserConfig | undefined): ResolvedConfig {
     verboseLabels: (user.labels ?? process.env.LABELS ?? "iso") === "verbose",
     includeUnsynced: isOn(user.unsynced ?? process.env.INCLUDE_UNSYNCED),
     torboxApiKey: (user.torboxApiKey ?? process.env.TORBOX_API_KEY ?? "").trim() || undefined,
+    readingSpeed: readingSpeed(user.readingSpeed ?? process.env.READING_SPEED),
     embeddedWindows: bounded(process.env.EMBEDDED_WINDOWS, 6, 1, 20),
     embeddedWindowSeconds: bounded(process.env.EMBEDDED_WINDOW_SECONDS, 20, 5, 300),
   };
+}
+
+/** A slow, comfortable pace. Netflix times adult subtitles for 17 to 20. */
+const DEFAULT_READING_SPEED = 12;
+
+function readingSpeed(raw: string | undefined): number {
+  const value = Number(raw ?? DEFAULT_READING_SPEED);
+  if (!Number.isFinite(value)) return DEFAULT_READING_SPEED;
+  if (value <= 0) return 0;
+  // Below 5 every subtitle would ask for far more time than it can get.
+  return Math.min(Math.max(value, 5), 30);
 }
 
 function bounded(raw: string | undefined, fallback: number, min: number, max: number): number {

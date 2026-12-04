@@ -2,12 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { Router, type Request, type Response } from "express";
 import { TtlCache } from "../cache";
-import { decodeConfig, resolveConfig } from "../config";
+import { decodeConfig, resolveConfig, type ResolvedConfig } from "../config";
 import { log } from "../log";
 import { OpenSubtitlesClient } from "../opensubtitles/client";
 import { OpenSubtitlesError } from "../opensubtitles/types";
 import { align, applyAlignment } from "../subtitles/align";
 import { parseSubtitle } from "../subtitles/parse";
+import { improveReadability } from "../subtitles/readability";
 import { toSrt, toVtt } from "../subtitles/serialize";
 import type { Cue } from "../subtitles/types";
 import { decodeHint, decodeRef, type FileRef } from "../urls";
@@ -26,12 +27,27 @@ function extensionOf(name: string | undefined): "srt" | "vtt" {
   return name?.toLowerCase().endsWith(".vtt") ? "vtt" : "srt";
 }
 
-function render(cues: Cue[], ext: "srt" | "vtt"): string {
-  return ext === "vtt" ? toVtt(cues) : toSrt(cues);
+/**
+ * Turns the final cues into the file the player gets. Every route ends here,
+ * so the reading time fix applies to every subtitle served, after alignment.
+ */
+function render(cues: Cue[], ext: "srt" | "vtt", config: ResolvedConfig): string {
+  const readable = improveReadability(cues, { charsPerSecond: config.readingSpeed });
+  if (readable.extended > 0 || readable.merged > 0) {
+    log.debug(
+      `reading time: ${readable.extended} of ${cues.length} subtitles kept longer, ` +
+        `${readable.merged} pairs merged`,
+    );
+  }
+  return ext === "vtt" ? toVtt(readable.cues) : toSrt(readable.cues);
+}
+
+function configFor(req: Request): ResolvedConfig {
+  return resolveConfig(decodeConfig(req.params["cfg"]));
 }
 
 function clientFor(req: Request): OpenSubtitlesClient {
-  const config = resolveConfig(decodeConfig(req.params["cfg"]));
+  const config = configFor(req);
   if (!config.osApiKey) {
     throw new OpenSubtitlesError("No OpenSubtitles API key for this request", 400);
   }
@@ -77,7 +93,7 @@ export function subtitleRoutes(): Router {
 
     try {
       const cues = parseSubtitle(await clientFor(req).fetchFile(file.fileId, file.lang));
-      send(res, ext, render(cues, ext));
+      send(res, ext, render(cues, ext, configFor(req)));
     } catch (error) {
       fail(res, error, `serving file ${file.fileId}`);
     }
@@ -99,7 +115,10 @@ export function subtitleRoutes(): Router {
       return;
     }
 
-    const cacheKey = `${anchor.fileId}->${file.fileId}.${ext}`;
+    const config = configFor(req);
+    // The reading speed changes the output, so installs with different speeds
+    // must not share a cached file.
+    const cacheKey = `${anchor.fileId}->${file.fileId}.${ext}@${config.readingSpeed}`;
     const cached = outputCache.get(cacheKey);
     if (cached !== undefined) {
       res.setHeader("X-Subtitle-Sync", "cached");
@@ -118,7 +137,7 @@ export function subtitleRoutes(): Router {
     try {
       const reference = await fetchCues(req, anchor);
       const result = align(reference, target);
-      const body = render(applyAlignment(target, result), ext);
+      const body = render(applyAlignment(target, result), ext, config);
 
       res.setHeader(
         "X-Subtitle-Sync",
@@ -142,7 +161,7 @@ export function subtitleRoutes(): Router {
       const message = error instanceof Error ? error.message : String(error);
       log.warn(`anchor ${anchor.fileId} unavailable (${message}), serving unaligned`);
       res.setHeader("X-Subtitle-Sync", "anchor-unavailable");
-      send(res, ext, render(target, ext), false);
+      send(res, ext, render(target, ext, config), false);
     }
   });
 
@@ -162,7 +181,7 @@ export function subtitleRoutes(): Router {
       return;
     }
 
-    const config = resolveConfig(decodeConfig(req.params["cfg"]));
+    const config = configFor(req);
 
     let target: Cue[];
     try {
@@ -194,7 +213,7 @@ export function subtitleRoutes(): Router {
         );
       }
 
-      const body = render(applyAlignment(target, result), ext);
+      const body = render(applyAlignment(target, result), ext, config);
       res.setHeader(
         "X-Subtitle-Sync",
         `embedded offset=${result.offsetMs}ms ratio=${result.ratio.toFixed(5)} ` +

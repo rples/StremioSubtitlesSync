@@ -174,3 +174,12 @@ test("blank fields from the install form leave the environment values in place",
     delete process.env.MAX_PER_LANG;
   }
 });
+
+test("reading speed defaults to a slow pace, can be switched off, and stays in range", () => {
+  assert.equal(resolveConfig({}).readingSpeed, 12);
+  assert.equal(resolveConfig({ readingSpeed: "15" }).readingSpeed, 15);
+  assert.equal(resolveConfig({ readingSpeed: "0" }).readingSpeed, 0);
+  assert.equal(resolveConfig({ readingSpeed: "2" }).readingSpeed, 5);
+  assert.equal(resolveConfig({ readingSpeed: "100" }).readingSpeed, 30);
+  assert.equal(resolveConfig({ readingSpeed: "fast" }).readingSpeed, 12);
+});
