@@ -237,10 +237,16 @@ Nothing is downloaded.
 
 ## What you see in the player
 
+Each entry has a title and, below it, the addon name "Subtitle Sync". The title
+is `[SC]` followed by the subtitle's release name on OpenSubtitles, for example
+`[SC] Movie.2024.1080p.BluRay.x264-GROUP`. So you can tell the entries apart, and
+tell them apart from other addons' subtitles. When a subtitle has no release
+name, its file name is used.
+
 By default each subtitle carries a plain language code (`eng`, `pol`), so Stremio
 lists it under its normal language entry, next to subtitles from other addons.
 
-With `LABELS=verbose` the label says how the subtitle was synced instead:
+With `LABELS=verbose` the language label says how the subtitle was synced instead:
 
 | Label | Meaning |
 |---|---|

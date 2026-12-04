@@ -6,8 +6,16 @@ import { iso639_2, languageName } from "./lang";
 import { log } from "./log";
 import { manifest } from "./manifest";
 import { OpenSubtitlesClient } from "./opensubtitles/client";
+import type { OsSubtitle } from "./opensubtitles/types";
 import { pickAnchor, rankCandidates, type Anchor } from "./picker";
 import { directUrl, embeddedUrl, slugify, syncUrl, type VideoHint } from "./urls";
+
+/**
+ * Stremio's player also reads an optional `label` on each subtitle and shows
+ * it as the entry's title, with the addon name below it. The SDK typings do
+ * not know the field yet.
+ */
+type LabelledSubtitle = Subtitle & { label: string };
 
 /**
  * The community typings for the SDK are behind the protocol: they know nothing
@@ -57,13 +65,27 @@ const TIMING_NOTE: Record<Timing, string> = {
   unsynced: "not synced",
 };
 
-function label(language: string, timing: Timing, verbose: boolean): string {
+/** Marks our entries in the player menu, so they stand out from other addons'. */
+const TITLE_PREFIX = "[SC]";
+
+/** The language Stremio files the subtitle under. */
+function languageLabel(language: string, timing: Timing, verbose: boolean): string {
   if (!verbose) return iso639_2(language);
   return `${languageName(language)} - ${TIMING_NOTE[timing]}`;
 }
 
+/**
+ * The entry's title in the player menu. Without it Stremio shows only the
+ * language and the addon name, so every entry would look the same. The
+ * release name says which upload this is.
+ */
+function subtitleTitle(subtitle: OsSubtitle): string {
+  const name = subtitle.release || subtitle.fileName || `OpenSubtitles ${subtitle.fileId}`;
+  return `${TITLE_PREFIX} ${name}`;
+}
+
 export async function getSubtitles(args: SubtitlesArgs): Promise<{
-  subtitles: Subtitle[];
+  subtitles: LabelledSubtitle[];
   cacheMaxAge?: number;
   staleRevalidate?: number;
   staleError?: number;
@@ -139,7 +161,7 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
   const slug = slugify(filename ?? args.id);
   const ext = config.format;
 
-  const subtitles: Subtitle[] = [];
+  const subtitles: LabelledSubtitle[] = [];
   for (const language of config.languages) {
     const inLanguage = all.filter((s) => s.language === language);
     if (inLanguage.length === 0) continue;
@@ -167,7 +189,8 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
       subtitles.push({
         id: `${entry.timing}-${subtitle.fileId}`,
         url: entry.url,
-        lang: label(language, entry.timing, config.verboseLabels),
+        lang: languageLabel(language, entry.timing, config.verboseLabels),
+        label: subtitleTitle(subtitle),
       });
       offered++;
     }

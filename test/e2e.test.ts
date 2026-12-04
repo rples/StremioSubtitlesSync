@@ -151,6 +151,7 @@ interface SubtitleEntry {
   id: string;
   url: string;
   lang: string;
+  label: string;
 }
 
 async function requestSubtitles(): Promise<SubtitleEntry[]> {
@@ -180,6 +181,14 @@ test("offers the exact match first and the shifted one as auto-synced", async ()
   );
   // The URL must be absolute and point back at this addon.
   assert.ok(subtitles[1]!.url.startsWith(`http://127.0.0.1:${addonPort}/`));
+});
+
+test("titles each entry with its release name behind the [SC] prefix", async () => {
+  const subtitles = await requestSubtitles();
+  assert.deepEqual(
+    subtitles.map((s) => s.label),
+    ["[SC] Test.Movie.2024.1080p.BluRay.x264-GROUP", "[SC] Test.Movie.2024.1080p.BluRay.x264-GROUP"],
+  );
 });
 
 test("verbose labels name the timing method when asked for", async () => {
