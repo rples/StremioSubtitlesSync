@@ -199,7 +199,7 @@ export function subtitleRoutes(): Router {
 
       // The reference is only a handful of sampled windows. The aligner's peak
       // test is what keeps that honest: a sparse reference lines up with almost
-      // anything somewhere, so overlap alone would happily match the wrong film.
+      // anything somewhere, so the best score alone would happily match the wrong film.
       const result = align(reference, target);
       if (!result.applied && process.env.EMBEDDED_DUMP_DIR) {
         dumpTarget(hint, target);
@@ -207,7 +207,7 @@ export function subtitleRoutes(): Router {
       if (!result.applied) {
         throw new OpenSubtitlesError(
           `No confident alignment against the video ` +
-            `(overlap ${result.confidence.toFixed(2)}, peak ${result.peakRatio.toFixed(1)}, ` +
+            `(matched line starts ${result.confidence.toFixed(2)}, peak ${result.peakRatio.toFixed(1)}, ` +
             `${reference.length} reference cues vs ${target.length} subtitle cues)`,
           503,
         );

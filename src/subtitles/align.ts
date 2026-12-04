@@ -3,11 +3,18 @@ import type { Cue } from "./types";
 /**
  * Reference-based subtitle alignment.
  *
- * Both subtitle files describe the same speech, so reduce each to a binary
- * "someone is talking" timeline and slide one over the other until the overlap
- * peaks. That offset is the sync fix. Same idea as ffsubsync, but the anchor is
- * a subtitle known to match the file rather than the audio track, so nothing
- * has to touch the video.
+ * Both subtitle files describe the same speech, so a line starts in both at
+ * nearly the same moment. Slide the target's line starts over the reference's
+ * until the most of them meet. That shift is the sync fix. Same idea as
+ * ffsubsync, but the anchor is a subtitle known to match the file rather than
+ * the audio track, so nothing has to touch the video.
+ *
+ * Why line starts, and not "someone is talking" timelines: a line starts when
+ * the speech starts, in every translation. How long a line stays up is a
+ * style choice. Some files keep each line up for nearly the whole gap to the
+ * next one, so their timeline is "on" three quarters of the film. Laid over
+ * the reference, such a file covers most of it at any shift, and the right
+ * shift barely stands out. Line starts stay sharp however long lines last.
  */
 
 /** Frame rate conversions that show up in the wild, as target/reference ratios. */
@@ -27,19 +34,15 @@ export const DEFAULT_RATIOS: number[] = [
 export interface AlignOptions {
   /** Widest shift to consider, in either direction. */
   maxOffsetMs?: number;
-  /** Bin width for the wide search. */
-  coarseBinMs?: number;
-  /** Bin width for the refinement pass. */
-  fineBinMs?: number;
-  /** How far around the coarse winner the refinement pass looks. */
-  fineWindowMs?: number;
-  /** Below this peak strength the coarse result is not trusted and ratios are tried. */
+  /** Step of the wide search. Line starts in the same bin, or the next one, meet. */
+  binMs?: number;
+  /** Below this peak strength the result at ratio 1 is not trusted and ratios are tried. */
   ratioSearchBelow?: number;
-  /** Below this overlap score the result is rejected and timings are left alone. */
+  /** Below this share of matched line starts the result is rejected. */
   minConfidence?: number;
   /**
    * How far the best shift must stand out from the rest, in standard
-   * deviations. Overlap alone is not enough to judge a match, because the
+   * deviations. A high score alone is not enough to judge a match, because the
    * winner is the best of a thousand tried shifts and the best of a thousand
    * coin flips always looks impressive. This asks the different question: is
    * this peak unusual compared to every other shift we tried? A real match
@@ -55,9 +58,9 @@ export interface AlignResult {
   /** Factor every cue time was multiplied by. 1 means no frame rate fix. */
   ratio: number;
   /**
-   * Of the reference's speech that the target covers, the share that lined up,
-   * 0..1. Two unrelated subtitles still score roughly the target's own talking
-   * density here, so treat anything near that as no match at all.
+   * Share of the reference's line starts, 0..1, that have a target line start
+   * next to them at the winning shift. Translations split and join lines
+   * differently, so a real match often scores well below 1.
    */
   confidence: number;
   /** How many standard deviations the winning shift stood above the rest. */
@@ -68,39 +71,59 @@ export interface AlignResult {
 
 const DEFAULTS = {
   maxOffsetMs: 120_000,
-  coarseBinMs: 200,
-  fineBinMs: 20,
-  fineWindowMs: 500,
+  binMs: 200,
   ratioSearchBelow: 8,
-  minConfidence: 0.55,
-  // Measured across the test suite: real matches land between 6.7 and 13,
-  // deliberately mismatched films between 3.4 and 3.7. This sits between them.
-  minPeakRatio: 5,
+  // A sanity floor. Unrelated full-length subtitles reach about 0.25 by
+  // chance, and real matches 0.37 and above. It cannot do more: against a
+  // reference sampled in a few windows, chance alone reaches 0.6. The peak
+  // test below is what really separates a match from a lucky shift.
+  minConfidence: 0.25,
+  // Measured in December 2026. Real matches: 12 to 17 on a Blu-ray remux with
+  // five Polish translations, 10 to 21 in the test scenarios (lowest: a
+  // reference sampled in six windows). Unrelated subtitles: at most 5.7 over
+  // 120 random pairs, at most 4.5 for the same film's subtitles mirrored in
+  // time. This sits in the gap, nearer the unrelated side.
+  minPeakRatio: 7,
   ratios: DEFAULT_RATIOS,
 };
 
-/** Dense 0/1 timeline: bin i is 1 when any cue covers it. */
-function denseBins(cues: Cue[], binMs: number, ratio: number): Uint8Array {
-  let maxEnd = 0;
-  for (const c of cues) maxEnd = Math.max(maxEnd, c.end * ratio);
-  const n = Math.floor(maxEnd / binMs) + 2;
-  const bins = new Uint8Array(n);
-  for (const c of cues) {
-    const from = Math.max(0, Math.floor((c.start * ratio) / binMs));
-    const to = Math.min(n - 1, Math.floor((Math.max(c.end, c.start + 1) * ratio - 1) / binMs));
-    for (let i = from; i <= to; i++) bins[i] = 1;
-  }
-  return bins;
+/** How far apart, in bins, two line starts may be and still count as meeting. */
+const TOLERANCE_BINS = 1;
+
+/** The fine pass only pairs starts this close to each other after the wide search. */
+const FINE_PAIR_MS = 400;
+
+/** Fewer pairs than this and the fine pass keeps the wide search's offset. */
+const MIN_FINE_PAIRS = 5;
+
+/** Sorted line start times in milliseconds, after scaling. */
+function lineStarts(cues: Cue[], ratio: number): number[] {
+  return cues.map((c) => c.start * ratio).sort((a, b) => a - b);
 }
 
-/** Indices of the set bins. Iterating these beats scanning the whole array. */
-function setIndices(bins: Uint8Array): Int32Array {
-  let count = 0;
-  for (let i = 0; i < bins.length; i++) if (bins[i]) count++;
-  const out = new Int32Array(count);
-  let k = 0;
-  for (let i = 0; i < bins.length; i++) if (bins[i]) out[k++] = i;
-  return out;
+/** Distinct bins holding at least one line start. */
+function startBins(starts: number[], binMs: number): number[] {
+  const bins = new Set<number>();
+  for (const start of starts) bins.add(Math.round(start / binMs));
+  return [...bins].sort((a, b) => a - b);
+}
+
+/**
+ * Target line starts as a lookup table, widened by the tolerance on both
+ * sides, so testing "is there a target start near this bin" is one read.
+ */
+function widenedTargetBins(bins: number[]): { hits: Uint8Array; first: number; last: number } {
+  const first = bins[0]!;
+  const last = bins[bins.length - 1]!;
+  // Shifted by `first` so a target that starts late in the film does not need
+  // a table the length of the film.
+  const hits = new Uint8Array(last - first + 1 + 2 * TOLERANCE_BINS);
+  for (const bin of bins) {
+    for (let k = -TOLERANCE_BINS; k <= TOLERANCE_BINS; k++) {
+      hits[bin - first + TOLERANCE_BINS + k] = 1;
+    }
+  }
+  return { hits, first, last };
 }
 
 interface Search {
@@ -112,30 +135,19 @@ interface Search {
 /**
  * Slides the target over the reference and returns the best match.
  *
- * The score at each shift is a *rate*: of the reference's speech that the
- * shifted target actually covers, how much of it lined up. Measuring a rate
- * rather than a raw count is what makes this work on any length of film. A raw
- * count collapses as the target slides past the end of the reference, so on a
- * short film, where the search range is a large part of the runtime, the spread
- * of scores was dominated by how far things had slid rather than by how well
- * they matched. A rate stays comparable at every shift.
+ * The score at each shift is a *rate*: of the reference line starts that fall
+ * inside the shifted target, the share that has a target line start next to
+ * it. A rate rather than a count keeps scores comparable at every shift, even
+ * where the target slides past one end of the reference.
  *
  * Alongside the winner it collects the mean and spread of every shift tried, so
  * the caller can tell a real peak from the best of many random ones.
  */
-function bestShift(
-  refBins: Uint8Array,
-  refPrefix: Int32Array,
-  refOnCount: number,
-  tgtOn: Int32Array,
-  tgtLen: number,
-  minShift: number,
-  maxShift: number,
-): Search {
-  const refLen = refBins.length;
+function bestShift(refBins: number[], targetBins: number[], minShift: number, maxShift: number): Search {
+  const target = widenedTargetBins(targetBins);
   // Shifts where barely any of the reference is covered produce wild rates off
-  // a handful of bins, so they are not worth judging.
-  const minSupport = Math.max(20, Math.floor(refOnCount * 0.3));
+  // a handful of lines, so they are not worth judging.
+  const minSupport = Math.max(10, Math.floor(refBins.length * 0.3));
 
   let bestRate = 0;
   let bestShiftBins = 0;
@@ -144,18 +156,18 @@ function bestShift(
   let tried = 0;
 
   for (let shift = minShift; shift <= maxShift; shift++) {
-    const lo = Math.max(0, shift);
-    const hi = Math.min(refLen, shift + tgtLen);
-    if (hi <= lo) continue;
-
-    const support = refPrefix[hi]! - refPrefix[lo]!;
-    if (support < minSupport) continue;
-
+    let support = 0;
     let matched = 0;
-    for (let j = 0; j < tgtOn.length; j++) {
-      const idx = tgtOn[j]! + shift;
-      if (idx >= 0 && idx < refLen && refBins[idx]) matched++;
+    for (const refBin of refBins) {
+      // A target start at bin t lands on reference bin t + shift.
+      const targetBin = refBin - shift;
+      if (targetBin < target.first - TOLERANCE_BINS || targetBin > target.last + TOLERANCE_BINS) {
+        continue;
+      }
+      support++;
+      if (target.hits[targetBin - target.first + TOLERANCE_BINS]) matched++;
     }
+    if (support < minSupport) continue;
 
     const rate = matched / support;
     sum += rate;
@@ -181,35 +193,18 @@ function bestShift(
 }
 
 function searchAtRatio(
-  refCues: Cue[],
-  tgtCues: Cue[],
+  refStarts: number[],
+  target: Cue[],
   ratio: number,
   binMs: number,
   maxOffsetMs: number,
-  centerMs = 0,
 ): { offsetMs: number; confidence: number; peakRatio: number } {
-  const refBins = denseBins(refCues, binMs, 1);
-  const tgtBins = denseBins(tgtCues, binMs, ratio);
-  const tgtOn = setIndices(tgtBins);
-
-  // Running total of reference speech bins, so the covered amount at any shift
-  // is one subtraction rather than a second pass.
-  const refPrefix = new Int32Array(refBins.length + 1);
-  for (let i = 0; i < refBins.length; i++) {
-    refPrefix[i + 1] = refPrefix[i]! + (refBins[i] ? 1 : 0);
-  }
-  const refOn = refPrefix[refBins.length]!;
-
   const span = Math.ceil(maxOffsetMs / binMs);
-  const center = Math.round(centerMs / binMs);
   const found = bestShift(
-    refBins,
-    refPrefix,
-    refOn,
-    tgtOn,
-    tgtBins.length,
-    center - span,
-    center + span,
+    startBins(refStarts, binMs),
+    startBins(lineStarts(target, ratio), binMs),
+    -span,
+    span,
   );
   return {
     offsetMs: found.shiftBins * binMs,
@@ -218,30 +213,69 @@ function searchAtRatio(
   };
 }
 
+/**
+ * Sharpens the wide search's offset to the millisecond.
+ *
+ * Pairs each reference line start with the nearest target line start, and
+ * moves the offset by the median gap between them. The median ignores the
+ * lines that one file split or joined differently. Done twice, because the
+ * first pass can recentre the pairing window.
+ */
+function refineOffset(refStarts: number[], targetStarts: number[], offsetMs: number): number {
+  let offset = offsetMs;
+  for (let pass = 0; pass < 2; pass++) {
+    const gaps: number[] = [];
+    for (const refStart of refStarts) {
+      const nearest = nearestValue(targetStarts, refStart - offset);
+      if (nearest === undefined) continue;
+      const gap = refStart - (nearest + offset);
+      if (Math.abs(gap) <= FINE_PAIR_MS) gaps.push(gap);
+    }
+    if (gaps.length < MIN_FINE_PAIRS) return offset;
+    gaps.sort((a, b) => a - b);
+    offset += gaps[Math.floor(gaps.length / 2)]!;
+  }
+  return Math.round(offset);
+}
+
+/** The value in a sorted list closest to `value`. */
+function nearestValue(sorted: number[], value: number): number | undefined {
+  if (sorted.length === 0) return undefined;
+  let lo = 0;
+  let hi = sorted.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid]! < value) lo = mid + 1;
+    else hi = mid;
+  }
+  const after = sorted[lo]!;
+  const before = lo > 0 ? sorted[lo - 1]! : after;
+  return Math.abs(before - value) <= Math.abs(after - value) ? before : after;
+}
+
 /** Finds the shift (and frame rate fix) that maps `target` onto `reference`. */
 export function align(reference: Cue[], target: Cue[], options: AlignOptions = {}): AlignResult {
   const opt = { ...DEFAULTS, ...options };
   const none: AlignResult = { offsetMs: 0, ratio: 1, confidence: 0, peakRatio: 0, applied: false };
   if (reference.length < 5 || target.length < 5) return none;
 
+  const refStarts = lineStarts(reference, 1);
+
   // Most files just need a shift, so try that alone before paying for a ratio sweep.
-  let best = { ratio: 1, ...searchAtRatio(reference, target, 1, opt.coarseBinMs, opt.maxOffsetMs) };
+  let best = { ratio: 1, ...searchAtRatio(refStarts, target, 1, opt.binMs, opt.maxOffsetMs) };
 
   if (best.peakRatio < opt.ratioSearchBelow) {
     for (const ratio of opt.ratios) {
       if (ratio === 1) continue;
-      const got = searchAtRatio(reference, target, ratio, opt.coarseBinMs, opt.maxOffsetMs);
-      // Compare peaks, not raw overlap: a stretched target covers a slightly
-      // different number of bins, which nudges overlap but not how far the
-      // winning shift stands out.
+      const got = searchAtRatio(refStarts, target, ratio, opt.binMs, opt.maxOffsetMs);
       if (got.peakRatio > best.peakRatio) best = { ratio, ...got };
     }
   }
 
   if (best.confidence < opt.minConfidence || best.peakRatio < opt.minPeakRatio) {
     // Report what was actually measured. Returning the zeroed sentinel here hid
-    // the reason for every rejection behind "overlap 0.00, peak 0.0", which
-    // reads like a broken comparison rather than a considered refusal.
+    // the reason for every rejection behind "0.00, peak 0.0", which reads like
+    // a broken comparison rather than a considered refusal.
     return {
       offsetMs: 0,
       ratio: 1,
@@ -251,22 +285,10 @@ export function align(reference: Cue[], target: Cue[], options: AlignOptions = {
     };
   }
 
-  // Narrow pass around the winner, at a bin size the player can actually notice.
-  const fine = searchAtRatio(
-    reference,
-    target,
-    best.ratio,
-    opt.fineBinMs,
-    opt.fineWindowMs,
-    best.offsetMs,
-  );
-
   return {
-    offsetMs: fine.offsetMs,
+    offsetMs: refineOffset(refStarts, lineStarts(target, best.ratio), best.offsetMs),
     ratio: best.ratio,
-    confidence: Math.max(fine.confidence, best.confidence),
-    // The refinement pass only looks at a handful of nearby shifts, so its own
-    // spread means nothing. The wide search is what judged the match.
+    confidence: best.confidence,
     peakRatio: best.peakRatio,
     applied: true,
   };

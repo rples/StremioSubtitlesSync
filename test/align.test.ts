@@ -103,6 +103,26 @@ test("applying the result lands cues on the reference", () => {
   }
 });
 
+/** Keeps every line up until shortly before the next one, as some translations do. */
+function heldUntilNext(cues: Cue[]): Cue[] {
+  return cues.map((c, i) => {
+    const next = cues[i + 1];
+    return { ...c, end: next ? Math.max(c.end, next.start - 80) : c.end };
+  });
+}
+
+test("finds the offset of a translation that keeps its lines up until the next one", () => {
+  // Such a file is "on" most of the film, so it covers most of the reference
+  // at any shift. Seen with Polish subtitles for a Blu-ray remux: the right
+  // shift was there, but too flat to trust when compared by coverage.
+  const ref = makeReference(21);
+  const target = shift(heldUntilNext(translationOf(ref, 13)), 2_700);
+  const result = align(ref, target);
+
+  assert.equal(result.applied, true, `peak was ${result.peakRatio}`);
+  assert.ok(Math.abs(result.offsetMs + 2_700) <= 60, `offset was ${result.offsetMs}`);
+});
+
 test("refuses to guess on unrelated subtitles", () => {
   const ref = makeReference(1, 300);
   const unrelated = makeReference(999, 300);

@@ -400,19 +400,28 @@ Lessons from real files that shaped the sampling:
 
 ### Alignment
 
-Both subtitles are turned into a "someone is talking" timeline, and one is slid
-over the other until the overlap peaks. It is the same idea as
-[ffsubsync](https://github.com/smacke/ffsubsync), but the reference is a
-subtitle instead of the audio, so no video has to be decoded. Common frame rate
-ratios are tried too (25 to 23.976 and others), which fixes subtitles that drift
-instead of being late by a fixed amount.
+The aligner compares where lines **start**. A line starts when the speech
+starts, in every translation, so the line starts of the subtitle are slid over
+those of the reference until the most of them meet (within 200 ms). It is the
+same idea as [ffsubsync](https://github.com/smacke/ffsubsync), but the reference
+is a subtitle instead of the audio, so no video has to be decoded. Common frame
+rate ratios are tried too (25 to 23.976 and others), which fixes subtitles that
+drift instead of being late by a fixed amount. A last pass pairs each reference
+line with the nearest subtitle line and takes the median gap, which sets the
+offset to the millisecond.
 
-**Why overlap alone is not enough.** The winning shift is the best of about a
-thousand tried, and the best of a thousand coin flips always looks good. An
-early version matched two unrelated films at 0.79 overlap. So the aligner also
-measures how far the winning shift stands above all the other shifts, in
-standard deviations. A real match stands far above the rest, a lucky one does
-not. Both checks must pass before any timing is changed.
+**Why not when lines are on screen.** How long a line stays up is a style
+choice. Some translations keep each line up until the next one, so they are on
+screen three quarters of the film and cover most of the reference at any shift.
+An earlier version compared exactly that, and refused such subtitles or got
+their offset wrong by up to a second.
+
+**Why the best score alone is not enough.** The winning shift is the best of
+about a thousand tried, and the best of a thousand coin flips always looks good.
+So the aligner also measures how far the winning shift stands above all the
+other shifts, in standard deviations. Real matches stand 10 or more above the
+rest, unrelated subtitles at most about 6. The limit is 7. Both checks must pass
+before any timing is changed.
 
 ### Subtitle URLs
 
@@ -518,9 +527,6 @@ reads those files.
 - **One shift per subtitle.** Alignment is a single offset plus an optional
   frame rate ratio. It cannot fix a subtitle that needs different offsets in
   different scenes.
-- **Very dense subtitles are hard to align.** When a subtitle is on screen most
-  of the time, every shift overlaps about equally, and the addon refuses rather
-  than guesses.
 - **Stremio web and desktop block home network addresses.** See
   [On a TV or phone](#on-a-tv-or-phone) for the workarounds.
 
