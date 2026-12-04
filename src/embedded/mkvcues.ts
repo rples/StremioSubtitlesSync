@@ -46,6 +46,12 @@ const TRACK_TYPE_SUBTITLE = 17;
 const MAX_LINE_MS = 10_000;
 /** For an entry with a start but no end, a typical line length. */
 const DEFAULT_LINE_MS = 2_000;
+/**
+ * No subtitle line is this short. Index durations below it describe one
+ * block, not how long a line stays up. Seen in a Blu-ray remux: every PGS show
+ * and clear event listed with a duration of about 21 ms.
+ */
+const MIN_REAL_LINE_MS = 300;
 
 export interface IndexedTrack {
   /** Index among subtitle tracks only, the same numbering as ffprobe's s:N. */
@@ -108,13 +114,14 @@ export async function readIndexedSubtitles(
 /**
  * Turns index entries into line intervals.
  *
- * Text tracks usually carry a duration per entry. PGS tracks do not: each line
- * is two events, one that shows the image and one that clears it, so they are
- * paired up instead.
+ * Text tracks usually carry a duration per entry. PGS tracks often do not:
+ * each line is two events, one that shows the image and one that clears it, so
+ * they are paired up instead. Some PGS tracks do carry durations, but only of
+ * one block, so those are paired too.
  */
 export function indexToCues(entries: Entry[], codec: string): Cue[] {
   const sorted = [...entries].sort((a, b) => a.start - b.start);
-  if (sorted.length > 0 && sorted.every((e) => e.duration !== undefined && e.duration > 0)) {
+  if (hasLineDurations(sorted)) {
     return sorted.map((e) => ({
       start: Math.round(e.start),
       end: Math.round(e.start + e.duration!),
@@ -127,6 +134,19 @@ export function indexToCues(entries: Entry[], codec: string): Cue[] {
     end: Math.round(e.start + (e.duration ?? DEFAULT_LINE_MS)),
     text: "",
   }));
+}
+
+/**
+ * Whether every entry has a duration and the durations look like lines. The
+ * median is checked, not each entry, so a few one-word lines do not count.
+ */
+function hasLineDurations(entries: Entry[]): boolean {
+  if (entries.length === 0) return false;
+  if (!entries.every((e) => e.duration !== undefined && e.duration > 0)) return false;
+
+  const durations = entries.map((e) => e.duration!).sort((a, b) => a - b);
+  const median = durations[Math.floor(durations.length / 2)]!;
+  return median >= MIN_REAL_LINE_MS;
 }
 
 /**

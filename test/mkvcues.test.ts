@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { pairShowClear, readIndexedSubtitles } from "../src/embedded/mkvcues";
+import { indexToCues, pairShowClear, readIndexedSubtitles } from "../src/embedded/mkvcues";
 
 /**
  * A small Matroska file written by hand: the seek table, track list and index
@@ -141,6 +141,27 @@ test("PGS show and clear events pair into lines", () => {
   assert.deepEqual(pairShowClear([1_000, 3_000, 3_100, 5_000]), [
     { start: 1_000, end: 3_000, text: "" },
     { start: 3_100, end: 5_000, text: "" },
+  ]);
+});
+
+test("PGS durations of one block are ignored and the events are paired", () => {
+  // Seen in a Blu-ray remux: every show and clear event has a 21 ms duration.
+  // Taken as given, every line would last 21 ms.
+  const entries = [1_000, 3_000, 3_167, 5_000].map((start) => ({ start, duration: 21 }));
+  assert.deepEqual(indexToCues(entries, "S_HDMV/PGS"), [
+    { start: 1_000, end: 3_000, text: "" },
+    { start: 3_167, end: 5_000, text: "" },
+  ]);
+});
+
+test("text track durations are used as given", () => {
+  const entries = [
+    { start: 1_000, duration: 2_500 },
+    { start: 5_000, duration: 1_800 },
+  ];
+  assert.deepEqual(indexToCues(entries, "S_TEXT/UTF8"), [
+    { start: 1_000, end: 3_500, text: "" },
+    { start: 5_000, end: 6_800, text: "" },
   ]);
 });
 
