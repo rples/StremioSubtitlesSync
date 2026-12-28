@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { TtlCache } from "../cache";
+import { iso639_2 } from "../lang";
 import type { ResolvedConfig } from "../config";
 import { log } from "../log";
 import { TorBoxSource } from "../sources/torbox";
@@ -99,9 +100,11 @@ export function rankTracks(
 ): SubtitleTrack[] {
   const usable = tracks.filter((track) => !track.forced);
 
+  // Settings say "en", video files say "eng". Compare them in one form.
+  const preferred = preferredLanguages.map(iso639_2);
   const languageRank = (track: SubtitleTrack): number => {
-    const index = track.language ? preferredLanguages.indexOf(track.language) : -1;
-    return index === -1 ? preferredLanguages.length : index;
+    const index = track.language ? preferred.indexOf(iso639_2(track.language)) : -1;
+    return index === -1 ? preferred.length : index;
   };
 
   return [...usable].sort((a, b) => {

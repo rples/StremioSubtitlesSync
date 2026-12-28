@@ -5,7 +5,7 @@ import type { Cue } from "../subtitles/types";
 
 const run = promisify(execFile);
 
-const FFPROBE = process.env.FFPROBE_PATH ?? "ffprobe";
+const FFPROBE = ffprobePath(process.env.FFPROBE_PATH);
 const MAX_OUTPUT = 32 * 1024 * 1024;
 /** How many windows to read at once. Debrid links refuse more than a couple. */
 const WINDOW_CONCURRENCY = Math.max(1, Number(process.env.EMBEDDED_CONCURRENCY ?? 2));
@@ -39,6 +39,11 @@ function isRateLimited(error: unknown): boolean {
  */
 function redact(message: string): string {
   return message.replace(/(https?:\/\/[^\s?]+)\?\S+/g, "$1?<redacted>");
+}
+
+/** An empty FFPROBE_PATH= line, as in .env.example, means "use the one on PATH". */
+export function ffprobePath(configured: string | undefined): string {
+  return configured?.trim() || "ffprobe";
 }
 
 function sleep(ms: number): Promise<void> {

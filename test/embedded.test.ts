@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hashFromChunks } from "../src/embedded/oshash";
 import {
+  ffprobePath,
   parseTimings,
   planIntervals,
   coveredMs,
@@ -23,6 +24,12 @@ test("the file hash matches the reference implementation", () => {
   const head = data.subarray(0, 65536);
   const tail = data.subarray(size - 65536);
   assert.equal(hashFromChunks(size, head, tail), "6020dfa05f22cd40");
+});
+
+test("an empty FFPROBE_PATH falls back to the ffprobe on the PATH", () => {
+  assert.equal(ffprobePath(undefined), "ffprobe");
+  assert.equal(ffprobePath(""), "ffprobe");
+  assert.equal(ffprobePath("C:\\tools\\ffprobe.exe"), "C:\\tools\\ffprobe.exe");
 });
 
 test("ffprobe packet output becomes cues", () => {
@@ -119,6 +126,14 @@ test("forced tracks are never used as a reference", () => {
   );
   assert.equal(picked?.order, 1);
   assert.equal(pickTrack([track({ forced: true })], ["eng"]), null);
+});
+
+test("a language from the settings matches the longer code in the file", () => {
+  const picked = pickTrack(
+    [track({ order: 0, language: "cze" }), track({ order: 1, language: "eng" })],
+    ["en", "pl"],
+  );
+  assert.equal(picked?.order, 1);
 });
 
 test("text tracks are preferred, then the wanted language", () => {
