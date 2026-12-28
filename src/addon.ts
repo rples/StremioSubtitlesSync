@@ -259,7 +259,7 @@ function candidatesIn(language: string, all: OsSubtitle[]): OsSubtitle[] {
  * Machine-made ones do not count, because they often get the gender wrong.
  */
 function needsTranslation(found: OsSubtitle[], config: ResolvedConfig): boolean {
-  if (!config.geminiApiKey) return false;
+  if (!config.translator) return false;
   if (!config.languages.includes("pl")) return false;
   return !found.some((s) => s.language === "pl" && !isMachineMade(s));
 }

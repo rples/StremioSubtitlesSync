@@ -14,7 +14,7 @@ import type { Cue } from "../subtitles/types";
 import { decodeHint, decodeRef, encodeRef, type FileRef } from "../urls";
 import { RateLimitedError } from "../embedded/ffprobe";
 import { embeddedReference } from "../embedded/reference";
-import { TranslationError } from "../translate/gemini";
+import { TranslationError } from "../translate/request";
 import { translateToPolish } from "../translate/translate";
 
 /** Aligning is not expensive, but a player may refetch, and seeking does too. */
@@ -71,7 +71,7 @@ function fail(res: Response, error: unknown, what: string): void {
   const status = statusOf(error);
   const message = error instanceof Error ? error.message : String(error);
   log.error(`${what} failed: ${message}`);
-  // The video host or Gemini was only busy. The failure is not cached, so a
+  // The video host or the translation service was only busy. The failure is not cached, so a
   // retry can succeed.
   const wasBusy =
     error instanceof RateLimitedError || (error instanceof TranslationError && status === 503);
@@ -93,14 +93,10 @@ async function translateIfAsked(
   config: ResolvedConfig,
 ): Promise<Cue[]> {
   if (!file.translateTo) return cues;
-  if (!config.geminiApiKey) {
-    throw new TranslationError("No Gemini API key for this request", 400);
+  if (!config.translator) {
+    throw new TranslationError("No API key for a translation service", 400);
   }
-  return translateToPolish(cues, file.lang, {
-    apiKey: config.geminiApiKey,
-    model: config.geminiModel,
-    parallel: config.geminiParallel,
-  });
+  return translateToPolish(cues, file.lang, config.translator);
 }
 
 export function subtitleRoutes(): Router {

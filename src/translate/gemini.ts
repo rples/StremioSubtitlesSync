@@ -1,50 +1,17 @@
-import { log } from "../log";
+import {
+  numberedLines,
+  parseJson,
+  requestJson,
+  UnusableAnswerError,
+  type NumberedLine,
+  type Refusal,
+  type Translator,
+} from "./request";
 
 /** Overridable so the end-to-end test can point at a stub server. */
 const API = (
   process.env.GEMINI_API_BASE ?? "https://generativelanguage.googleapis.com/v1beta"
 ).replace(/\/+$/, "");
-
-const TIMEOUT_MS = 90_000;
-
-/**
- * How long to wait before each retry of a request that Gemini was too busy for.
- * When Gemini itself asks for a longer pause, that one is used.
- */
-const RETRY_DELAYS_MS = [2_000, 10_000, 30_000];
-
-/** The translation cannot be done at all: a bad key, a spent quota, no network. */
-export class TranslationError extends Error {
-  constructor(
-    message: string,
-    /** HTTP status for the player. 503 means that trying again later can work. */
-    readonly status = 502,
-  ) {
-    super(message);
-    this.name = "TranslationError";
-  }
-}
-
-/**
- * Gemini answered, but not with something usable: it blocked the text, or left
- * lines out. A smaller piece of the same text often works.
- */
-export class UnusableAnswerError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "UnusableAnswerError";
-  }
-}
-
-export interface GeminiOptions {
-  apiKey: string;
-  model: string;
-}
-
-export interface NumberedLine {
-  id: number;
-  text: string;
-}
 
 const ANSWER_SCHEMA = {
   type: "array",
@@ -69,89 +36,31 @@ const SAFETY_SETTINGS = [
   "HARM_CATEGORY_DANGEROUS_CONTENT",
 ].map((category) => ({ category, threshold: "OFF" }));
 
-/** Sends one prompt and returns the numbered lines from the answer. */
-export async function askForLines(
+/** Sends one prompt to Gemini and returns the numbered lines from the answer. */
+export async function askGemini(
   instructions: string,
   prompt: string,
-  options: GeminiOptions,
+  translator: Translator,
 ): Promise<NumberedLine[]> {
-  const body = JSON.stringify({
-    systemInstruction: { parts: [{ text: instructions }] },
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
-    safetySettings: SAFETY_SETTINGS,
-    generationConfig: {
-      // A little thinking is enough here. The usual level is much slower.
-      thinkingConfig: { thinkingLevel: "LOW" },
-      responseFormat: {
-        text: { mimeType: "APPLICATION_JSON", schema: ANSWER_SCHEMA },
+  const answer = await requestJson({
+    service: "Gemini",
+    url: `${API}/models/${encodeURIComponent(translator.model)}:generateContent`,
+    headers: { "x-goog-api-key": translator.apiKey },
+    body: {
+      systemInstruction: { parts: [{ text: instructions }] },
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      safetySettings: SAFETY_SETTINGS,
+      generationConfig: {
+        // A little thinking is enough here. The usual level is much slower.
+        thinkingConfig: { thinkingLevel: "LOW" },
+        responseFormat: {
+          text: { mimeType: "APPLICATION_JSON", schema: ANSWER_SCHEMA },
+        },
       },
     },
+    readRefusal,
   });
-
-  const response = await postWithRetries(body, options);
-  const answer: unknown = await response.json().catch(() => null);
-  return parseLines(answerText(answer));
-}
-
-async function postWithRetries(body: string, options: GeminiOptions): Promise<Response> {
-  for (let attempt = 0; ; attempt++) {
-    const { response, problem, canRetry, retryAfterMs } = await post(body, options);
-    if (response) return response;
-
-    if (!canRetry) throw new TranslationError(problem);
-
-    const ownDelay = RETRY_DELAYS_MS[attempt];
-    if (ownDelay === undefined) throw new TranslationError(problem, 503);
-
-    const wait = Math.max(ownDelay, retryAfterMs ?? 0);
-    log.warn(`${problem} Retrying in ${Math.ceil(wait / 1000)}s`);
-    await sleep(wait);
-  }
-}
-
-interface PostResult {
-  /** Set only when the request succeeded. */
-  response?: Response;
-  problem: string;
-  canRetry: boolean;
-  /** The pause Gemini asked for. */
-  retryAfterMs?: number | undefined;
-}
-
-async function post(body: string, options: GeminiOptions): Promise<PostResult> {
-  const url = `${API}/models/${encodeURIComponent(options.model)}:generateContent`;
-
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": options.apiKey,
-      },
-      body,
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { problem: `Gemini could not be reached: ${message}.`, canRetry: true };
-  }
-
-  if (response.ok) return { response, problem: "", canRetry: false };
-
-  const refusal = await readRefusal(response);
-  return {
-    problem: `Gemini returned ${response.status}: ${refusal.message}`,
-    // Waiting a minute does not help against a limit that resets once a day.
-    canRetry: (response.status === 429 && !refusal.dailyLimit) || response.status >= 500,
-    retryAfterMs: refusal.retryAfterMs,
-  };
-}
-
-interface Refusal {
-  message: string;
-  dailyLimit: boolean;
-  retryAfterMs?: number | undefined;
+  return numberedLines(parseJson(answerText(answer)));
 }
 
 /** The parts of a Gemini error that are read here. */
@@ -185,9 +94,11 @@ async function readRefusal(response: Response): Promise<Refusal> {
     ? `${quota.description ?? quota.quotaId} (limit ${quota.quotaValue ?? "unknown"})`
     : (error?.message ?? text);
 
+  // Waiting a minute does not help against a limit that resets once a day.
+  const dailyLimit = violations.some((violation) => violation.quotaId?.includes("PerDay"));
   return {
-    message: message.slice(0, 300),
-    dailyLimit: violations.some((violation) => violation.quotaId?.includes("PerDay")),
+    message,
+    canRetry: (response.status === 429 && !dailyLimit) || response.status >= 500,
     retryAfterMs: Number.isFinite(retrySeconds) ? retrySeconds * 1000 : undefined,
   };
 }
@@ -216,23 +127,4 @@ function answerText(value: unknown): string {
     .filter((part) => !part.thought)
     .map((part) => part.text ?? "")
     .join("");
-}
-
-function parseLines(json: string): NumberedLine[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(json);
-  } catch {
-    throw new UnusableAnswerError("the answer is not valid JSON");
-  }
-  if (!Array.isArray(parsed)) throw new UnusableAnswerError("the answer is not a list");
-
-  return parsed.filter(
-    (line): line is NumberedLine =>
-      typeof line?.id === "number" && typeof line?.text === "string",
-  );
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

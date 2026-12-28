@@ -11,7 +11,7 @@ import { decodeRef, encodeRef } from "../src/urls";
 import { resolveConfig } from "../src/config";
 
 /**
- * Drives the addon against a stub OpenSubtitles and a stub Gemini.
+ * Drives the addon against stubs of OpenSubtitles, Gemini and OpenAI.
  *
  * The stub Gemini "translates" by putting "PL " in front of every line, so a
  * test can see which lines went through it and that they kept their places.
@@ -28,6 +28,9 @@ const CZECH_FOR_BUSY = 800;
 const CZECH_FOR_DAILY_LIMIT = 900;
 const CZECH_WITH_SKIPPED_LINE = 1000;
 const AI_MADE_POLISH = 1100;
+const CZECH_FOR_OPENAI = 1200;
+const CZECH_WITHOUT_CREDIT = 1300;
+const CZECH_FOR_BAD_OPENAI_KEY = 1400;
 const SHIFT_MS = 7_500;
 const LINE_COUNT = 400;
 /** The default GEMINI_PARALLEL: the lines are spread over that many requests. */
@@ -67,6 +70,9 @@ const FILES: Record<number, Cue[]> = {
   [CZECH_FOR_BUSY]: shifted((i) => `Zaneprazdneny ${i}`),
   [CZECH_WITH_SKIPPED_LINE]: shifted((i) => (i === 5 ? SKIPPED_TEXT : `Radek ${i}`)),
   [CZECH_FOR_DAILY_LIMIT]: shifted((i) => `Limit ${i}`),
+  [CZECH_FOR_OPENAI]: shifted((i) => `Otevreny ${i}`),
+  [CZECH_WITHOUT_CREDIT]: shifted((i) => `Kredit ${i}`),
+  [CZECH_FOR_BAD_OPENAI_KEY]: shifted((i) => `Spatny ${i}`),
 };
 
 interface Item {
@@ -81,6 +87,10 @@ interface Item {
 let catalogue: Item[] = [];
 let searches: string[] = [];
 let geminiCalls = 0;
+let openAiCalls = 0;
+let openAiHasCredit = true;
+/** Every line Gemini was asked to translate, by its number. */
+let askedLines = new Map<number, { text: string; max: number }>();
 let geminiProblem: { status: number; times: number; details?: unknown[] } | null = null;
 
 const WITHOUT_POLISH: Item[] = [
@@ -134,8 +144,9 @@ async function answerAsGemini(req: http.IncomingMessage, res: http.ServerRespons
 
   const request = JSON.parse(await readBody(req));
   const prompt = JSON.parse(request.contents[0].parts[0].text) as {
-    translate: { id: number; text: string }[];
+    translate: { id: number; text: string; max: number }[];
   };
+  for (const line of prompt.translate) askedLines.set(line.id, line);
   if (prompt.translate.some((line) => line.text === BLOCKED_TEXT)) {
     sendJson(res, { promptFeedback: { blockReason: "PROHIBITED_CONTENT" } });
     return;
@@ -148,6 +159,33 @@ async function answerAsGemini(req: http.IncomingMessage, res: http.ServerRespons
     // Out of order on purpose: the ids decide, not the position.
     candidates: [
       { finishReason: "STOP", content: { parts: [{ text: JSON.stringify(lines.reverse()) }] } },
+    ],
+  });
+}
+
+/** Works like the stub Gemini, but marks its lines with "OA ". */
+async function answerAsOpenAi(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  openAiCalls++;
+  if (req.headers.authorization !== "Bearer openai-test-key") {
+    const message = "Incorrect API key provided: sk-secret-part.";
+    sendJson(res, { error: { code: "invalid_api_key", message } }, 401);
+    return;
+  }
+  if (!openAiHasCredit) {
+    const message = "You have no credit left.";
+    sendJson(res, { error: { code: "credit_balance_exhausted", message } }, 429);
+    return;
+  }
+
+  const request = JSON.parse(await readBody(req));
+  assert.equal(request.store, false, "the text must not be kept by OpenAI");
+  const prompt = JSON.parse(request.input) as { translate: { id: number; text: string }[] };
+  const lines = prompt.translate.map(({ id, text }) => ({ id, text: `OA ${text}` }));
+  sendJson(res, {
+    status: "completed",
+    output: [
+      { type: "reasoning" },
+      { type: "message", content: [{ type: "output_text", text: JSON.stringify({ lines }) }] },
     ],
   });
 }
@@ -181,6 +219,10 @@ before(async () => {
       await answerAsGemini(req, res);
       return;
     }
+    if (url.pathname === "/openai/responses") {
+      await answerAsOpenAi(req, res);
+      return;
+    }
     res.statusCode = 404;
     res.end();
   });
@@ -190,6 +232,7 @@ before(async () => {
   // Must be in place before the addon modules are loaded.
   process.env.OS_API_BASE = `${stubUrl}/os`;
   process.env.GEMINI_API_BASE = `${stubUrl}/gemini`;
+  process.env.OPENAI_API_BASE = `${stubUrl}/openai`;
   process.env.OS_API_KEY = "test-key";
   process.env.LANGUAGES = "pl,en";
   process.env.ANCHOR_LANGUAGES = "en";
@@ -197,6 +240,7 @@ before(async () => {
   delete process.env.BASE_URL;
   delete process.env.LABELS;
   delete process.env.GEMINI_PARALLEL;
+  delete process.env.OPENAI_PARALLEL;
   delete process.env.TRANSLATE_FROM;
 
   const { addonInterface } = await import("../src/addon.js");
@@ -219,9 +263,14 @@ after(async () => {
 
 beforeEach(() => {
   process.env.GEMINI_API_KEY = "gemini-test-key";
+  delete process.env.OPENAI_API_KEY;
+  delete process.env.TRANSLATE_WITH;
+  openAiCalls = 0;
+  openAiHasCredit = true;
   catalogue = WITHOUT_POLISH;
   searches = [];
   geminiCalls = 0;
+  askedLines = new Map();
   geminiProblem = null;
 });
 
@@ -282,7 +331,7 @@ test("AI-made Polish subtitles are marked and do not stop the translation", asyn
   );
 });
 
-test("without a Gemini key, nothing is translated", async () => {
+test("without a key, nothing is translated", async () => {
   delete process.env.GEMINI_API_KEY;
   assert.deepEqual(onlyTranslated(await requestSubtitles()), []);
   assert.deepEqual(searches, ["en,pl"]);
@@ -305,6 +354,17 @@ test("a picked translation is in Polish, in order and in sync", async () => {
   const again = await fetch(slovak!.url.replace(/\.srt$/, ".vtt"));
   assert.equal(again.status, 200);
   assert.equal(geminiCalls, REQUESTS_PER_FILE);
+});
+
+test("the model is told how many characters fit in the time of each line", async () => {
+  const response = await fetch(`${addonUrl}/_/s/${CZECH}.cs.pl/test.srt`);
+  assert.equal(response.status, 200);
+
+  assert.equal(askedLines.size, LINE_COUNT);
+  REFERENCE.forEach((cue, i) => {
+    const seconds = (cue.end - cue.start) / 1000;
+    assert.equal(askedLines.get(i + 1)!.max, Math.round(seconds * 17), `line ${i + 1}`);
+  });
 });
 
 test("the same file without translation keeps its own text", async () => {
@@ -363,6 +423,54 @@ test("a rejected key fails at once and is not shown", async () => {
   assert.equal(response.status, 502);
   assert.match(body, /API key not valid/);
   assert.doesNotMatch(body, /wrong-key/);
+});
+
+test("with an OpenAI key, OpenAI translates", async () => {
+  process.env.OPENAI_API_KEY = "openai-test-key";
+  const response = await fetch(`${addonUrl}/_/s/${CZECH_FOR_OPENAI}.cs.pl/test.srt`);
+  assert.equal(response.status, 200);
+
+  const cues = parseSubtitle(await response.text());
+  assert.equal(cues.length, LINE_COUNT);
+  cues.forEach((cue, i) => assert.equal(cue.text, `OA Otevreny ${i}`));
+  assert.equal(geminiCalls, 0);
+});
+
+test("without OpenAI credit, the request is not repeated", async () => {
+  process.env.OPENAI_API_KEY = "openai-test-key";
+  openAiHasCredit = false;
+  const started = Date.now();
+  const response = await fetch(`${addonUrl}/_/s/${CZECH_WITHOUT_CREDIT}.cs.pl/test.srt`);
+  assert.equal(response.status, 502);
+  assert.match(await response.text(), /OpenAI returned 429: .*credit_balance_exhausted/);
+  // The first retry would come after 2 seconds.
+  assert.ok(Date.now() - started < 1900);
+});
+
+test("a rejected OpenAI key is not shown, not even in part", async () => {
+  process.env.OPENAI_API_KEY = "wrong-key";
+  const response = await fetch(`${addonUrl}/_/s/${CZECH_FOR_BAD_OPENAI_KEY}.cs.pl/test.srt`);
+  const body = await response.text();
+  assert.equal(response.status, 502);
+  assert.match(body, /Incorrect API key/);
+  assert.doesNotMatch(body, /secret-part|wrong-key/);
+});
+
+test("the settings decide which service translates", () => {
+  const service = (install?: { geminiApiKey: string }): string | undefined =>
+    resolveConfig(install).translator?.service;
+
+  assert.equal(service(), "gemini");
+  process.env.OPENAI_API_KEY = "openai-test-key";
+  assert.equal(service(), "openai");
+  // The user of this install chose Gemini by giving a key for it.
+  assert.equal(service({ geminiApiKey: "own-key" }), "gemini");
+  process.env.TRANSLATE_WITH = "gemini";
+  assert.equal(service(), "gemini");
+  delete process.env.GEMINI_API_KEY;
+  assert.equal(service(), "openai", "the only key left");
+  delete process.env.OPENAI_API_KEY;
+  assert.equal(service(), undefined);
 });
 
 test("a translated reference survives the URL, an unknown target does not", () => {

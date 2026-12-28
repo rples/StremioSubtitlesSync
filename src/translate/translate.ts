@@ -3,13 +3,14 @@ import { TtlCache } from "../cache";
 import { languageName } from "../lang";
 import { log } from "../log";
 import type { Cue } from "../subtitles/types";
+import { askGemini } from "./gemini";
+import { askOpenAi } from "./openai";
 import {
-  askForLines,
   TranslationError,
   UnusableAnswerError,
-  type GeminiOptions,
   type NumberedLine,
-} from "./gemini";
+  type Translator,
+} from "./request";
 
 /**
  * Translates subtitles into Polish.
@@ -42,8 +43,19 @@ const SMALLEST_PIECE = 10;
 /** With more lines than this left untranslated, the subtitle is not worth serving. */
 const MAX_UNTRANSLATED_SHARE = 0.1;
 
+/** What a viewer can comfortably read. The usual limit for film subtitles. */
+const READABLE_CHARS_PER_SECOND = 17;
+/** Even a very short line has room for a word or two. */
+const MIN_CHARS = 12;
+
 const CACHE_MS = 7 * 24 * 60 * 60_000;
 const INCOMPLETE_CACHE_MS = 10 * 60_000;
+
+interface SourceLine {
+  text: string;
+  /** How many characters can be read while the line is on screen. */
+  max: number;
+}
 
 interface Piece {
   texts: string[];
@@ -57,11 +69,6 @@ interface Piece {
  */
 const pieceCache = new TtlCache<Piece>(CACHE_MS, 2000);
 
-export interface TranslateOptions extends GeminiOptions {
-  /** How many requests to send at the same time. */
-  parallel: number;
-}
-
 /**
  * Spreads the lines over the requests that run at the same time. The player
  * waits for the slowest one, so smaller pieces make the whole film faster.
@@ -74,80 +81,86 @@ function linesPerRequest(lineCount: number, parallel: number): number {
 export async function translateToPolish(
   cues: Cue[],
   sourceLanguage: string,
-  options: TranslateOptions,
+  translator: Translator,
 ): Promise<Cue[]> {
   const cuesWithText = cues.filter((cue) => cue.text.trim() !== "");
-  const lines = cuesWithText.map((cue) => cue.text);
+  const lines = cuesWithText.map((cue) => ({ text: cue.text, max: readableChars(cue) }));
   const started = Date.now();
 
-  const size = linesPerRequest(lines.length, options.parallel);
+  const size = linesPerRequest(lines.length, translator.parallel);
   const starts: number[] = [];
   for (let start = 0; start < lines.length; start += size) starts.push(start);
 
-  const pieces = await mapInParallel(starts, options.parallel, (start) => {
+  const pieces = await mapInParallel(starts, translator.parallel, (start) => {
     const end = Math.min(start + size, lines.length);
-    return cachedPiece(lines, start, end, sourceLanguage, options);
+    return cachedPiece(lines, start, end, sourceLanguage, translator);
   });
 
   const { texts, untranslated } = joinPieces(pieces);
   if (untranslated > lines.length * MAX_UNTRANSLATED_SHARE) {
-    throw new TranslationError(`Gemini left ${untranslated} of ${lines.length} lines untranslated`);
+    throw new TranslationError(`${translator.model} left ${untranslated} of ${lines.length} lines untranslated`);
   }
 
   log.info(
     `translated ${lines.length - untranslated} of ${lines.length} lines ` +
-      `from ${languageName(sourceLanguage)} in ${Date.now() - started}ms`,
+      `from ${languageName(sourceLanguage)} with ${translator.model} in ${Date.now() - started}ms`,
   );
 
   return cuesWithText.map((cue, i) => ({ ...cue, text: texts[i]! }));
 }
 
+function readableChars(cue: Cue): number {
+  const seconds = (cue.end - cue.start) / 1000;
+  return Math.max(MIN_CHARS, Math.round(seconds * READABLE_CHARS_PER_SECOND));
+}
+
 function cachedPiece(
-  lines: string[],
+  lines: SourceLine[],
   start: number,
   end: number,
   sourceLanguage: string,
-  options: GeminiOptions,
+  translator: Translator,
 ): Promise<Piece> {
   const prompt = buildPrompt(lines, start, end);
   const key = createHash("sha256")
-    .update(`${options.model}\0${sourceLanguage}\0${prompt}`)
+    .update(`${translator.model}\0${sourceLanguage}\0${prompt}`)
     .digest("hex");
 
   return pieceCache.wrap(
     key,
-    () => translatePiece(lines, start, end, sourceLanguage, options),
+    () => translatePiece(lines, start, end, sourceLanguage, translator),
     (piece) => (piece.untranslated > 0 ? INCOMPLETE_CACHE_MS : CACHE_MS),
   );
 }
 
 async function translatePiece(
-  lines: string[],
+  lines: SourceLine[],
   start: number,
   end: number,
   sourceLanguage: string,
-  options: GeminiOptions,
+  translator: Translator,
 ): Promise<Piece> {
   try {
-    const answer = await askForLines(
+    const ask = translator.service === "openai" ? askOpenAi : askGemini;
+    const answer = await ask(
       instructionsFor(sourceLanguage),
       buildPrompt(lines, start, end),
-      options,
+      translator,
     );
-    return await completePiece(answer, lines, start, end, sourceLanguage, options);
+    return await completePiece(answer, lines, start, end, sourceLanguage, translator);
   } catch (error) {
     if (!(error instanceof UnusableAnswerError)) throw error;
 
     const size = end - start;
     log.warn(`translation of lines ${start + 1}-${end} failed: ${error.message}`);
     if (size <= SMALLEST_PIECE) {
-      return { texts: lines.slice(start, end), untranslated: size };
+      return { texts: textsOf(lines.slice(start, end)), untranslated: size };
     }
 
     const middle = start + Math.ceil(size / 2);
     const halves = await Promise.all([
-      translatePiece(lines, start, middle, sourceLanguage, options),
-      translatePiece(lines, middle, end, sourceLanguage, options),
+      translatePiece(lines, start, middle, sourceLanguage, translator),
+      translatePiece(lines, middle, end, sourceLanguage, translator),
     ]);
     return joinPieces(halves);
   }
@@ -160,11 +173,11 @@ async function translatePiece(
  */
 async function completePiece(
   answer: NumberedLine[],
-  lines: string[],
+  lines: SourceLine[],
   start: number,
   end: number,
   sourceLanguage: string,
-  options: GeminiOptions,
+  translator: Translator,
 ): Promise<Piece> {
   const byId = new Map(answer.map((line) => [line.id, withoutBlankLines(line.text)]));
   const ids = Array.from({ length: end - start }, (_, i) => start + i + 1);
@@ -179,7 +192,7 @@ async function completePiece(
     ids.map((id): Piece | Promise<Piece> => {
       const text = byId.get(id);
       if (text) return { texts: [text], untranslated: 0 };
-      return translatePiece(lines, id - 1, id, sourceLanguage, options);
+      return translatePiece(lines, id - 1, id, sourceLanguage, translator);
     }),
   );
   return joinPieces(parts);
@@ -217,8 +230,8 @@ function instructionsFor(sourceLanguage: string): string {
     "Style:",
     "- Write what a Polish person would say in the same situation, not a word for word copy. " +
       "Greetings, wishes, idioms, curses and other set phrases become the phrase that Poles use " +
-      'at such a moment. A birthday wish is "Wszystkiego najlepszego!", also when the source names ' +
-      'the age ("on your sixteenth"), never "Szesnastych urodzin!".',
+      'at such a moment. A birthday wish is "Sto lat!" or "Wszystkiego najlepszego!", without the ' +
+      'age, even when the source says "on your sixteenth birthday".',
     `- Watch out for false friends between ${source} and Polish.`,
     "- Keep the level of formality. When one person is addressed politely in the plural " +
       '(such as "vy", "вы", "vi"), use Pan or Pani with the verb in the third person: ' +
@@ -226,7 +239,10 @@ function instructionsFor(sourceLanguage: string): string {
     "- Keep swearing as strong as it is. Do not soften or censor it.",
     "- Write names of people and places the way Polish subtitles do. Undo phonetic spelling " +
       "and Cyrillic, and remove feminine surname endings that the source language added to foreign names.",
-    "- Be brief. The viewer has little time to read.",
+    "- Prefer short sentences. The viewer has little time to read. Of two natural wordings, take " +
+      "the shorter one, and leave out filler words and what the scene already makes clear.",
+    '- "max" is how many characters the viewer can read while the line is on screen. Stay below it ' +
+      "whenever you can do so without losing what matters. A short source line stays short.",
     "",
     "Format:",
     '- Return one item for every item in "translate", with the same id. Never merge, split, ' +
@@ -237,12 +253,16 @@ function instructionsFor(sourceLanguage: string): string {
   ].join("\n");
 }
 
-function buildPrompt(lines: string[], start: number, end: number): string {
+function buildPrompt(lines: SourceLine[], start: number, end: number): string {
   return JSON.stringify({
-    before: lines.slice(Math.max(0, start - CONTEXT_LINES_BEFORE), start),
-    translate: lines.slice(start, end).map((text, i) => ({ id: start + i + 1, text })),
-    after: lines.slice(end, end + CONTEXT_LINES_AFTER),
+    before: textsOf(lines.slice(Math.max(0, start - CONTEXT_LINES_BEFORE), start)),
+    translate: lines.slice(start, end).map((line, i) => ({ id: start + i + 1, ...line })),
+    after: textsOf(lines.slice(end, end + CONTEXT_LINES_AFTER)),
   });
+}
+
+function textsOf(lines: SourceLine[]): string[] {
+  return lines.map((line) => line.text);
 }
 
 /** Runs `work` for every item, a few at a time. Starts nothing new after a failure. */

@@ -1,9 +1,9 @@
 /**
- * Sends a few Slovak lines to the real Gemini and prints the Polish answer.
+ * Sends a few Slovak lines to the real translation service and prints the Polish answer.
  *
  *   npm run check:translate
  *
- * Needs GEMINI_API_KEY in .env. The lines are made up, and their verbs show who
+ * Needs OPENAI_API_KEY or GEMINI_API_KEY in .env. The lines are made up, and their verbs show who
  * speaks, so the gender in the answer can be checked by eye.
  */
 import { resolveConfig } from "../src/config";
@@ -19,23 +19,19 @@ const LINES = [
 
 async function main(): Promise<void> {
   const config = resolveConfig(undefined);
-  if (!config.geminiApiKey) {
-    console.error("GEMINI_API_KEY is not set in .env");
+  if (!config.translator) {
+    console.error("Neither OPENAI_API_KEY nor GEMINI_API_KEY is set in .env");
     process.exitCode = 1;
     return;
   }
 
-  console.log(`model: ${config.geminiModel}\n`);
+  console.log(`model: ${config.translator.model}\n`);
   const cues = LINES.map((line, i) => ({
     start: i * 3000,
     end: i * 3000 + 2000,
     text: line.slovak,
   }));
-  const translated = await translateToPolish(cues, "sk", {
-    apiKey: config.geminiApiKey,
-    model: config.geminiModel,
-    parallel: config.geminiParallel,
-  });
+  const translated = await translateToPolish(cues, "sk", config.translator);
 
   LINES.forEach((line, i) => {
     console.log(`${line.expect}\n  sk: ${line.slovak}\n  pl: ${translated[i]!.text}\n`);

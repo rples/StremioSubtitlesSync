@@ -9,6 +9,7 @@
  */
 
 import { TRANSLATABLE_LANGUAGES } from "./lang";
+import type { Translator } from "./translate/request";
 
 export interface RawUserConfig {
   osApiKey?: string;
@@ -57,13 +58,10 @@ export interface ResolvedConfig {
    */
   readingSpeed: number;
   /**
-   * Gemini API key. With it, a video without Polish subtitles gets ones
-   * translated from a related language. Without it, nothing is translated.
+   * The service that translates. With it, a video without Polish subtitles gets
+   * ones translated from a related language. Without it, nothing is translated.
    */
-  geminiApiKey: string | undefined;
-  geminiModel: string;
-  /** How many requests one translation sends at the same time. */
-  geminiParallel: number;
+  translator: Translator | undefined;
   /** Languages to translate into Polish from, best first. */
   translateFrom: string[];
   /** How many stretches of the file to sample. */
@@ -123,9 +121,7 @@ export function resolveConfig(raw: RawUserConfig | undefined): ResolvedConfig {
     includeUnsynced: isOn(user.unsynced ?? process.env.INCLUDE_UNSYNCED),
     torboxApiKey: (user.torboxApiKey ?? process.env.TORBOX_API_KEY ?? "").trim() || undefined,
     readingSpeed: readingSpeed(user.readingSpeed ?? process.env.READING_SPEED),
-    geminiApiKey: (user.geminiApiKey ?? process.env.GEMINI_API_KEY ?? "").trim() || undefined,
-    geminiModel: (process.env.GEMINI_MODEL ?? "").trim() || DEFAULT_GEMINI_MODEL,
-    geminiParallel: bounded(process.env.GEMINI_PARALLEL, 8, 1, 30),
+    translator: chooseTranslator(user),
     translateFrom: envList("TRANSLATE_FROM", TRANSLATABLE_LANGUAGES).filter((language) =>
       TRANSLATABLE_LANGUAGES.includes(language),
     ),
@@ -136,6 +132,39 @@ export function resolveConfig(raw: RawUserConfig | undefined): ResolvedConfig {
 
 /** Fast and cheap. Related languages do not need a bigger model. */
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_OPENAI_MODEL = "gpt-6-luna";
+
+/**
+ * With keys for both services, OpenAI translates, unless TRANSLATE_WITH says
+ * otherwise. A key from the install page always wins, because the user of that
+ * install chose it.
+ */
+function chooseTranslator(user: RawUserConfig): Translator | undefined {
+  const geminiKey = (user.geminiApiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
+  const openAiKey = (process.env.OPENAI_API_KEY ?? "").trim();
+
+  const gemini: Translator | undefined = geminiKey
+    ? {
+        service: "gemini",
+        apiKey: geminiKey,
+        model: (process.env.GEMINI_MODEL ?? "").trim() || DEFAULT_GEMINI_MODEL,
+        parallel: bounded(process.env.GEMINI_PARALLEL, 8, 1, 30),
+      }
+    : undefined;
+  const openAi: Translator | undefined = openAiKey
+    ? {
+        service: "openai",
+        apiKey: openAiKey,
+        model: (process.env.OPENAI_MODEL ?? "").trim() || DEFAULT_OPENAI_MODEL,
+        parallel: bounded(process.env.OPENAI_PARALLEL, 60, 1, 100),
+      }
+    : undefined;
+
+  const preferGemini =
+    user.geminiApiKey !== undefined ||
+    (process.env.TRANSLATE_WITH ?? "").trim().toLowerCase() === "gemini";
+  return preferGemini ? (gemini ?? openAi) : (openAi ?? gemini);
+}
 
 /** A slow, comfortable pace. Netflix times adult subtitles for 17 to 20. */
 const DEFAULT_READING_SPEED = 12;

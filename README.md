@@ -45,7 +45,7 @@ already in sync. No more pressing the subtitle delay button every few minutes.
   from the file's seek index: under 1 MB, even for a 55 GB remux.
 - **Refuses to guess.** If the match is not convincing, the subtitle is left
   out instead of being shifted to the wrong place.
-- **Translates when there is no Polish.** With a Gemini API key, a video without
+- **Translates when there is no Polish.** With an OpenAI or Gemini key, a video without
   Polish subtitles gets ones translated from Slovak, Czech or another language
   that shows the speaker's gender, so "byłem" and "byłam" come out right.
 - **Fits into Stremio's menu.** Subtitles appear under the normal language
@@ -96,7 +96,7 @@ The details are in [How it works in depth](#how-it-works-in-depth).
 | An [OpenSubtitles API key](https://www.opensubtitles.com/consumers) | Search and download subtitles. Free. |
 | An OpenSubtitles account (optional, recommended) | A bigger daily download quota than anonymous use. |
 | A [TorBox](https://torbox.app) account and API key (optional) | Reference B: sync files that OpenSubtitles does not know. |
-| A [Gemini API key](https://aistudio.google.com/apikey) (optional) | Translate subtitles into Polish when there are none. |
+| An [OpenAI](https://platform.openai.com/api-keys) or [Gemini](https://aistudio.google.com/apikey) API key (optional) | Translate subtitles into Polish when there are none. |
 | [ffprobe](https://ffmpeg.org) on the PATH (optional) | Reference B: list the video's subtitle tracks. Part of FFmpeg. |
 | Windows (optional) | Only for running it as a Windows service. The addon itself runs anywhere Node.js does. |
 
@@ -228,7 +228,11 @@ Changes to `.env` need a restart of the addon.
 | `LABELS` | `iso` | `iso` or `verbose`. See [What you see in the player](#what-you-see-in-the-player). |
 | `READING_SPEED` | `12` | Reading speed in characters per second (5 to 30). Lower keeps subtitles on screen longer. `0` leaves the timing as uploaded. See [What you see in the player](#what-you-see-in-the-player). |
 | `FORMAT` | `srt` | `srt` or `vtt`. |
-| `GEMINI_API_KEY` | | Enables [translation into Polish](#translation-into-polish). Leave empty to switch it off. |
+| `OPENAI_API_KEY` | | Enables [translation into Polish](#translation-into-polish) with OpenAI. Leave this and `GEMINI_API_KEY` empty to switch translation off. |
+| `OPENAI_MODEL` | `gpt-6-luna` | OpenAI model that translates. `gpt-6.2-sol` writes shorter and more natural Polish, but costs about 16 times more. |
+| `OPENAI_PARALLEL` | `60` | How many requests one translation sends to OpenAI at the same time (1 to 100). |
+| `TRANSLATE_WITH` | | With both keys set, OpenAI translates. Set it to `gemini` to use Gemini instead. |
+| `GEMINI_API_KEY` | | Enables translation into Polish with Gemini. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model that translates. `gemini-3.6-flash` makes fewer gender mistakes, but needs a paid key to be fast enough. |
 | `GEMINI_PARALLEL` | `8` | How many requests one translation sends at the same time (1 to 30). With a paid key, `24` is much faster. |
 | `TRANSLATE_FROM` | `sk,cs,uk,ru,hr,sr,bs,sl` | Languages to translate from, best first. Other languages are ignored. |
@@ -306,7 +310,7 @@ as translated by a machine or AI rank lower, and their title says `AI-made`.
 
 ### Translation into Polish
 
-With `GEMINI_API_KEY` set and `pl` in `LANGUAGES`, a video that has no Polish
+With `OPENAI_API_KEY` or `GEMINI_API_KEY` set and `pl` in `LANGUAGES`, a video that has no Polish
 subtitles on OpenSubtitles gets an extra language entry, **Polish - translated**.
 AI-made Polish subtitles do not count: they stay in the list under "Polski", but
 they often get the gender wrong, so the extra entry appears next to them.
@@ -321,18 +325,31 @@ Translated subtitles are synced like all others.
 - **English is not used as a hint.** Tests that sent the English lines along gave
   more gender mistakes, because the model started to follow the English.
 - **Natural wording.** Greetings, wishes and idioms become what Poles really say,
-  such as "Wszystkiego najlepszego!", not a word for word copy.
+  such as "Sto lat!", not a word for word copy.
+- **OpenAI or Gemini.** Tested in December 2026 on a film of 2,600 lines. All three
+  got the gender right about equally often:
+
+  | Model | Cost per film | Lines too long to read comfortably |
+  |---|---|---|
+  | `gpt-6.2-sol` | about $0.70 | 9% |
+  | `gpt-6-luna` | about $0.04 | 26% |
+  | `gemini-3.6-flash` | about $0.30, double from January 2027 | 28%, before the rule for short lines |
+
+  Sol sounds the most natural, but translates more freely. Gemini also works with
+  a free key, but slowly.
+- **Short lines.** The model is told how many characters can be read while each line
+  is on screen (17 per second), and to prefer the shorter wording.
 - **No subtitles made for a cinema recording.** With `CAM`, `TS` or similar in the
   name they do not fit other versions of the film, so they are left out, unless
   your video is such a recording too.
 - **Nothing is translated until you pick one.** The entry is kept apart from
   "Polski", so the player does not start a translation by itself.
-- **The first time takes a while.** The text is sent to Gemini in several pieces
+- **The first time takes a while.** The text is sent to the service in many pieces
   at once. If the player stops waiting, the translation goes on: pick the
   subtitle again a moment later. Finished pieces are kept in memory for a week,
   or until the addon restarts.
 - **It is not free of mistakes.** The model sometimes picks the wrong gender or
-  turns a polite "Pan" into "ty". Lines that Gemini refuses stay in the source
+  turns a polite "Pan" into "ty". Lines that it refuses stay in the source
   language. If that is more than one line in ten, the subtitle is not served.
 
 ### Time to read
@@ -370,8 +387,9 @@ header with the offset, frame rate ratio and match strength.
 | `ffprobe could not read the media: spawn ... ENOENT` | The addon cannot start ffprobe. Install FFmpeg, or set `FFPROBE_PATH` to the full path of `ffprobe.exe`. The Windows service runs as its own account, so it also needs read access to that folder: `icacls "<ffmpeg folder>" /grant "NT SERVICE\SubtitleSync:(OI)(CI)RX"`. |
 | `Failed to load external subtitles` | The log shows why. `429 Too Many Requests` means TorBox refused reads while you stream from it: try again a minute later, or set `EMBEDDED_CONCURRENCY=1`. `client closed the connection` means the first sync took longer than the player waits (about 10 seconds), which happens when a file has no usable index. Pick the subtitle again once the log shows the reference was read. |
 | `No confident alignment` in the log | The reference and the subtitle do not match well enough, or the reference is too thin. The subtitle is refused on purpose rather than shifted to a wrong place. Try another subtitle. |
-| No "Polish - translated" entry | It only appears when OpenSubtitles has no Polish subtitles made by a person, `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
+| No "Polish - translated" entry | It only appears when OpenSubtitles has no Polish subtitles made by a person, `OPENAI_API_KEY` or `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
 | `Gemini returned 429` | A Gemini quota is used up, and the log says which one. The free tier allows few requests per minute (5 for the bigger models), so the addon waits as long as Gemini asks and tries again. If that is not enough, pick the subtitle again later: finished pieces are not sent twice. |
+| `OpenAI returned 429` with `credit_balance_exhausted` or `insufficient_quota` | The OpenAI account has no credit left. Add some in the [billing settings](https://platform.openai.com/settings/organization/billing). |
 | `Gemini returned 402` | The prepaid credits of the key's project are used up. Add credits in [AI Studio](https://aistudio.google.com/projects). |
 | OpenSubtitles login fails with 401 while the password is right | Node.js cuts a value in `.env` at an unquoted `#`. Write it as `OS_PASSWORD="pa#ssword"`. |
 | `download quota remaining: 0` | The daily OpenSubtitles quota is used up. Log in with an account, or wait until the next day. |
@@ -391,9 +409,9 @@ header with the offset, frame rate ratio and match strength.
   that can only read the project and write its logs.
 - **What leaves your network:** searches and downloads to OpenSubtitles, and,
   with a TorBox key, account listings and small range reads of your own files
-  to TorBox. With a Gemini key, the text of the subtitles you translate goes to
-  Google, without the file name or any details about you. On the free tier
-  Google may use it to improve its products.
+  to TorBox. The text of the subtitles you translate goes to OpenAI or Google,
+  without the file name or any details about you. The addon asks OpenAI not to
+  store it. On Gemini's free tier, Google may use it to improve its products.
 
 ## How it works in depth
 
@@ -563,7 +581,9 @@ src/
     align.ts            The alignment algorithm
   translate/
     translate.ts        Splits a subtitle into pieces and translates them
-    gemini.ts           Gemini REST client: retries, answer checks
+    openai.ts           OpenAI REST client
+    gemini.ts           Gemini REST client
+    request.ts          What both share: retries, errors, answer checks
   routes/
     subtitles.ts        Serves a subtitle as uploaded, aligned or translated
 service/
@@ -583,7 +603,7 @@ an API key or a signed link.
 npm run check:torbox     # account listing, hash cross-check, track listing
 npm run check:tracks     # subtitle tracks of files in the account (header reads only)
 npm run check:extract    # a real sampled read, with events per stretch
-npm run check:translate  # a few Slovak lines through the real Gemini
+npm run check:translate  # a few Slovak lines through the real OpenAI or Gemini
 npx tsx scripts/align-debug.ts ref.json target.json   # why an alignment failed
 ```
 
