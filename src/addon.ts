@@ -7,7 +7,13 @@ import { log } from "./log";
 import { manifest } from "./manifest";
 import { OpenSubtitlesClient } from "./opensubtitles/client";
 import type { OsSubtitle, SearchQuery } from "./opensubtitles/types";
-import { pickAnchor, rankCandidates, rankTranslationSources, type Anchor } from "./picker";
+import {
+  isMachineMade,
+  pickAnchor,
+  rankCandidates,
+  rankTranslationSources,
+  type Anchor,
+} from "./picker";
 import {
   directUrl,
   embeddedUrl,
@@ -89,6 +95,7 @@ function languageLabel(language: string, timing: Timing, verbose: boolean): stri
 function subtitleTitle(subtitle: OsSubtitle, translated: boolean): string {
   const name = subtitle.release || subtitle.fileName || `OpenSubtitles ${subtitle.fileId}`;
   if (translated) return `${TITLE_PREFIX} From ${languageName(subtitle.language)}: ${name}`;
+  if (isMachineMade(subtitle)) return `${TITLE_PREFIX} AI-made: ${name}`;
   return `${TITLE_PREFIX} ${name}`;
 }
 
@@ -180,13 +187,21 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
   const slug = slugify(filename ?? args.id);
   const ext = config.format;
 
-  const subtitles: LabelledSubtitle[] = [];
-  for (const language of config.languages) {
-    const translated = translate && language === "pl";
-    const candidates = translated
-      ? rankTranslationSources(all, config.translateFrom)
-      : candidatesIn(language, all);
+  const groups = config.languages.map((language) => ({
+    language,
+    translated: false,
+    candidates: candidatesIn(language, all),
+  }));
+  if (translate) {
+    groups.push({
+      language: "pl",
+      translated: true,
+      candidates: rankTranslationSources(all, config.translateFrom, filename),
+    });
+  }
 
+  const subtitles: LabelledSubtitle[] = [];
+  for (const { language, translated, candidates } of groups) {
     let offered = 0;
     for (const subtitle of candidates) {
       if (offered >= config.maxPerLang) break;
@@ -239,11 +254,14 @@ function candidatesIn(language: string, all: OsSubtitle[]): OsSubtitle[] {
   return [...exact, ...rest];
 }
 
-/** Only when the user wants Polish, and OpenSubtitles has none for this video. */
+/**
+ * Only when the user wants Polish, and OpenSubtitles has none made by a person.
+ * Machine-made ones do not count, because they often get the gender wrong.
+ */
 function needsTranslation(found: OsSubtitle[], config: ResolvedConfig): boolean {
   if (!config.geminiApiKey) return false;
   if (!config.languages.includes("pl")) return false;
-  return !found.some((s) => s.language === "pl");
+  return !found.some((s) => s.language === "pl" && !isMachineMade(s));
 }
 
 /**
@@ -264,7 +282,9 @@ async function addTranslationSources(
 
   try {
     const sources = await client.search({ ...query, languages });
-    log.info(`no Polish subtitles, found ${sources.length} in languages close to Polish`);
+    log.info(
+      `no Polish subtitles made by a person, found ${sources.length} in languages close to Polish`,
+    );
     return [...found, ...sources];
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -62,6 +62,17 @@ export function releaseScore(filename: string, release: string): number {
   return Math.min(1, jaccard + groupBonus);
 }
 
+/** Words in a release name that mean it was recorded in a cinema. */
+const CINEMA_RECORDING = new Set([
+  "cam", "camrip", "hdcam", "ts", "hdts", "telesync", "tc", "hdtc", "telecine",
+]);
+
+/** Reads the whole name, because "CAM" is often its last word. */
+function isCinemaRecording(name: string): boolean {
+  const words = name.toLowerCase().split(/[^a-z0-9]+/);
+  return words.some((word) => CINEMA_RECORDING.has(word));
+}
+
 /** Higher is better. Used to order candidates inside one language. */
 function quality(subtitle: OsSubtitle): number {
   let score = Math.log10(subtitle.downloadCount + 1) * 10;
@@ -70,6 +81,11 @@ function quality(subtitle: OsSubtitle): number {
   if (subtitle.machineTranslated) score -= 25;
   if (subtitle.aiTranslated) score -= 10;
   return score;
+}
+
+/** Translated by a program, most often from English, so the gender forms are guesses. */
+export function isMachineMade(subtitle: OsSubtitle): boolean {
+  return subtitle.machineTranslated || subtitle.aiTranslated;
 }
 
 export function rankCandidates(list: OsSubtitle[]): OsSubtitle[] {
@@ -82,10 +98,23 @@ export function rankCandidates(list: OsSubtitle[]): OsSubtitle[] {
  *
  * Machine-made ones are left out. Their gender forms are guesses already, and
  * the right gender is the reason to translate from these languages at all.
+ *
+ * Ones made for a cinema recording are left out too, unless the video is one.
+ * They are cut and timed differently, so they cannot be synced.
  */
-export function rankTranslationSources(all: OsSubtitle[], languages: string[]): OsSubtitle[] {
+export function rankTranslationSources(
+  all: OsSubtitle[],
+  languages: string[],
+  filename: string | undefined,
+): OsSubtitle[] {
+  // At the end of a file name, ".ts" is only the file type.
+  const videoName = filename?.replace(/\.ts$/i, "");
+  const skipRecordings = videoName !== undefined && !isCinemaRecording(videoName);
+  const fitsVideo = (s: OsSubtitle): boolean =>
+    s.moviehashMatch || !skipRecordings || !isCinemaRecording(s.release || s.fileName);
+
   const usable = all.filter(
-    (s) => languages.includes(s.language) && !s.machineTranslated && !s.aiTranslated,
+    (s) => languages.includes(s.language) && !isMachineMade(s) && fitsVideo(s),
   );
   // The sort is stable, so equal entries stay in the order of their quality.
   return rankCandidates(usable).sort(
@@ -119,8 +148,7 @@ export function pickAnchor(
     // only blurs the alignment. Prefer a clean transcript when there is one.
     const byHi = Number(a.hearingImpaired) - Number(b.hearingImpaired);
     if (byHi !== 0) return byHi;
-    const byTranslation =
-      Number(a.machineTranslated || a.aiTranslated) - Number(b.machineTranslated || b.aiTranslated);
+    const byTranslation = Number(isMachineMade(a)) - Number(isMachineMade(b));
     if (byTranslation !== 0) return byTranslation;
     return quality(b) - quality(a);
   };

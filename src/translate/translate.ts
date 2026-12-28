@@ -18,6 +18,10 @@ import {
  * "bol som" and "bola som" become "byłem" and "byłam". English "I was" does not
  * say who speaks, so a translation from English has to guess.
  *
+ * The English subtitles are not sent along as a hint either. In tests with
+ * gemini-3.6-flash they made the gender worse: the model started to follow the
+ * English line, and wrote "rzuciłeś" where the source clearly said "rzuciłaś".
+ *
  * The text is sent in pieces, several at a time, because one request for a
  * whole film would take minutes. Only the text changes. The number of cues and
  * their timing stay as they were.
@@ -211,8 +215,11 @@ function instructionsFor(sourceLanguage: string): string {
     '- Keep who does it: "I" stays "I", "we" stays "we", "you" stays "you".',
     "",
     "Style:",
-    "- Write natural spoken Polish, not a word for word copy. Watch out for false friends " +
-      `between ${source} and Polish.`,
+    "- Write what a Polish person would say in the same situation, not a word for word copy. " +
+      "Greetings, wishes, idioms, curses and other set phrases become the phrase that Poles use " +
+      'at such a moment. A birthday wish is "Wszystkiego najlepszego!", also when the source names ' +
+      'the age ("on your sixteenth"), never "Szesnastych urodzin!".',
+    `- Watch out for false friends between ${source} and Polish.`,
     "- Keep the level of formality. When one person is addressed politely in the plural " +
       '(such as "vy", "вы", "vi"), use Pan or Pani with the verb in the third person: ' +
       '"Chce pan", "Proszę podpisać". Never turn it into "ty" ("Chcesz", "Podpisz").',

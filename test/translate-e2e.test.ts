@@ -27,6 +27,7 @@ const CZECH_WITH_BLOCKED_LINE = 700;
 const CZECH_FOR_BUSY = 800;
 const CZECH_FOR_DAILY_LIMIT = 900;
 const CZECH_WITH_SKIPPED_LINE = 1000;
+const AI_MADE_POLISH = 1100;
 const SHIFT_MS = 7_500;
 const LINE_COUNT = 400;
 /** The default GEMINI_PARALLEL: the lines are spread over that many requests. */
@@ -73,6 +74,7 @@ interface Item {
   language: string;
   hash?: boolean;
   machine?: boolean;
+  ai?: boolean;
 }
 
 /** What the stub OpenSubtitles knows. A test changes it to suit. */
@@ -97,6 +99,7 @@ function searchItem(item: Item): unknown {
       download_count: 1000,
       moviehash_match: item.hash === true,
       machine_translated: item.machine === true,
+      ai_translated: item.ai === true,
       files: [{ file_id: item.fileId, file_name: `file-${item.fileId}.srt` }],
     },
   };
@@ -263,6 +266,20 @@ test("with Polish subtitles, nothing is translated or searched for", async () =>
   catalogue = [...WITHOUT_POLISH, { fileId: POLISH, language: "pl" }];
   assert.deepEqual(onlyTranslated(await requestSubtitles()), []);
   assert.deepEqual(searches, ["en,pl"]);
+});
+
+test("AI-made Polish subtitles are marked and do not stop the translation", async () => {
+  catalogue = [...WITHOUT_POLISH, { fileId: AI_MADE_POLISH, language: "pl", ai: true }];
+  const subtitles = await requestSubtitles();
+
+  assert.deepEqual(
+    subtitles.filter((s) => s.lang === "pol").map((s) => s.label),
+    ["[SC] AI-made: Test.Movie.2024-GROUP"],
+  );
+  assert.deepEqual(
+    onlyTranslated(subtitles).map((s) => s.id),
+    [`translated-synced-${SLOVAK}`, `translated-synced-${CZECH}`],
+  );
 });
 
 test("without a Gemini key, nothing is translated", async () => {

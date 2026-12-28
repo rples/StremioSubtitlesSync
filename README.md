@@ -122,6 +122,21 @@ Check that it runs: <http://127.0.0.1:7000/health> should answer
 
 ## Installing the addon in Stremio
 
+To use the addon on this PC **and** on a TV or phone, install it **twice**, with
+two addresses:
+
+| Install | Address | Works on |
+|---|---|---|
+| **PC** | `http://127.0.0.1:7000/manifest.json` | Stremio on the PC that runs the addon: desktop app and browser |
+| **TV** | `http://<PC address>:7000/manifest.json` | TV, phone and other devices on your home network |
+
+**Why two?** `127.0.0.1` always means "this device", so on a TV it leads
+nowhere. The PC's network address works on the TV, but Stremio on the PC refuses
+it. Stremio saves both installs in your account and sends them to every device.
+Each device can reach only one of them, so nothing is listed twice.
+
+You only watch on this PC? Then the first install is enough.
+
 ### On the PC that runs the addon
 
 1. Open <http://127.0.0.1:7000/configure>.
@@ -129,35 +144,41 @@ Check that it runs: <http://127.0.0.1:7000/health> should answer
    [Security and privacy](#security-and-privacy) for why.
 3. Copy the address from the **Or install by URL** box. Without extra settings
    it is simply `http://127.0.0.1:7000/manifest.json`.
-4. In Stremio, open **Addons**, choose to add an addon by URL, and paste it.
+4. In the Stremio desktop app, open **Addons**, choose to add an addon by URL,
+   and paste it.
 
 Use the address, not the **Install** button. The button creates a `stremio://`
 link that some Stremio versions turn into `https` without the port, which cannot
 reach a local addon.
 
+In a browser on this PC, [web.stremio.com](https://web.stremio.com) also needs
+the local network permission. In Chrome, open
+`chrome://settings/content/siteDetails?site=https%3A%2F%2Fweb.stremio.com` and
+allow it there.
+
 ### On a TV or phone
 
-The addon runs on your PC. Other devices on the same network can use it:
+**Prepare the PC**
 
-1. **Let other devices reach the PC.** Windows Firewall must allow Node.js for
-   the profile your home network uses, **Private** or **Public**. A block rule
-   wins over any allow rule. Test it by opening `http://<PC address>:7000/health`
-   on your phone.
-2. **Give the PC a fixed address** in your router (a DHCP reservation). If the
-   address changes, the addon stops working until you install it again.
-3. **Install the addon with the PC's network address,** for example
-   `http://192.168.1.16:7000/manifest.json`. Stremio syncs installed addons to
-   every device on your account.
+1. **Let other devices reach it.** Windows Firewall must allow Node.js for the
+   profile your home network uses, **Private** or **Public**. A block rule wins
+   over any allow rule. Test it by opening `http://<PC address>:7000/health` on
+   your phone. `ipconfig` shows the address, next to "IPv4".
+2. **Give it a fixed address** in your router (a DHCP reservation). If the
+   address changes, you have to install the addon again.
+3. **Keep it on** while you watch. As a
+   [Windows service](#running-as-a-windows-service), the addon starts by itself.
 
-Stremio's TV and phone apps cannot add an addon by URL, so the install has to
-happen on a computer. That is where it gets tricky. The Stremio website runs on
-`https` and loads addons in a background script, where browsers block plain
-`http` addresses. Only `127.0.0.1` is an exception. The desktop app has the same
-limit. Allowing local network access or insecure content for the site is not
-enough.
+**Add the addon**
 
-What works is a temporary Chrome window that trusts only the addon's address.
-You need it once, because Stremio saves the addon in your account:
+Stremio's TV and phone apps cannot add an addon by URL. You add it on the PC, and
+your Stremio account brings it to the TV. But both the Stremio website and the
+desktop app answer `Failed to fetch` for this address. The website runs on
+`https`, and browsers block plain `http` addresses there, except `127.0.0.1`.
+Allowing local network access or insecure content for the site does not help.
+
+What works is a temporary Chrome window that trusts only the addon's address. You
+need it once:
 
 1. Run this in PowerShell, with your PC's address in place of `192.168.1.16`. It
    uses an empty profile, so your normal Chrome does not change:
@@ -166,24 +187,24 @@ You need it once, because Stremio saves the addon in your account:
    & "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" --user-data-dir="$env:TEMP\stremio-setup" --no-first-run --unsafely-treat-insecure-origin-as-secure=http://192.168.1.16:7000 --disable-features=LocalNetworkAccessChecks https://web.stremio.com/#/addons
    ```
 
-2. In that window, log in with the Stremio account your TV uses, then add
-   `http://192.168.1.16:7000/manifest.json`.
-3. Close the window and delete its folder, which holds your Stremio login:
+   Chrome may warn about an unsupported option. That is expected.
+2. In that window, **log in first**, with the Stremio account your TV uses.
+   Without a login the addon is not saved to your account.
+3. Open **Addons** and add `http://192.168.1.16:7000/manifest.json`, again with
+   your PC's address.
+4. Remove old installs of this addon that have an address the PC no longer uses.
+   Keep the one with `127.0.0.1`.
+5. Close the window and delete its folder, which holds your Stremio login:
 
    ```powershell
    Remove-Item "$env:TEMP\stremio-setup" -Recurse -Force
    ```
 
-4. Restart Stremio on the TV.
+6. Restart Stremio on the TV, play something and open the subtitle menu. Entries
+   from this addon start with `[SC]`.
 
 Do not use that window for anything else: one of Chrome's protections for home
 networks is off in it.
-
-Keep a second install with `http://127.0.0.1:7000/manifest.json` for the PC
-itself. Each device reaches only one of the two, so nothing is listed twice.
-
-Subtitle links always use the address a device connected to, so they work on
-every device.
 
 ## Configuration
 
@@ -280,13 +301,15 @@ Stremio shows each different label as a language entry of its own, so verbose
 labels do not appear under "English".
 
 Subtitles are listed in this order: exact matches first, then the rest by
-quality (downloads, rating, trusted uploader). Machine-translated subtitles come
-last.
+quality (downloads, rating, trusted uploader). Subtitles that OpenSubtitles marks
+as translated by a machine or AI rank lower, and their title says `AI-made`.
 
 ### Translation into Polish
 
 With `GEMINI_API_KEY` set and `pl` in `LANGUAGES`, a video that has no Polish
 subtitles on OpenSubtitles gets an extra language entry, **Polish - translated**.
+AI-made Polish subtitles do not count: they stay in the list under "Polski", but
+they often get the gender wrong, so the extra entry appears next to them.
 Each title names the source, for example `[SC] From Slovak: Movie.2024-GROUP`.
 Translated subtitles are synced like all others.
 
@@ -295,6 +318,13 @@ Translated subtitles are synced like all others.
   from English has to guess. Possible sources are Slovak, Czech, Ukrainian,
   Russian, Croatian, Serbian, Bosnian and Slovenian. Machine-made subtitles are
   never used as a source.
+- **English is not used as a hint.** Tests that sent the English lines along gave
+  more gender mistakes, because the model started to follow the English.
+- **Natural wording.** Greetings, wishes and idioms become what Poles really say,
+  such as "Wszystkiego najlepszego!", not a word for word copy.
+- **No subtitles made for a cinema recording.** With `CAM`, `TS` or similar in the
+  name they do not fit other versions of the film, so they are left out, unless
+  your video is such a recording too.
 - **Nothing is translated until you pick one.** The entry is kept apart from
   "Polski", so the player does not start a translation by itself.
 - **The first time takes a while.** The text is sent to Gemini in several pieces
@@ -340,7 +370,7 @@ header with the offset, frame rate ratio and match strength.
 | `ffprobe could not read the media: spawn ... ENOENT` | The addon cannot start ffprobe. Install FFmpeg, or set `FFPROBE_PATH` to the full path of `ffprobe.exe`. The Windows service runs as its own account, so it also needs read access to that folder: `icacls "<ffmpeg folder>" /grant "NT SERVICE\SubtitleSync:(OI)(CI)RX"`. |
 | `Failed to load external subtitles` | The log shows why. `429 Too Many Requests` means TorBox refused reads while you stream from it: try again a minute later, or set `EMBEDDED_CONCURRENCY=1`. `client closed the connection` means the first sync took longer than the player waits (about 10 seconds), which happens when a file has no usable index. Pick the subtitle again once the log shows the reference was read. |
 | `No confident alignment` in the log | The reference and the subtitle do not match well enough, or the reference is too thin. The subtitle is refused on purpose rather than shifted to a wrong place. Try another subtitle. |
-| No "Polish - translated" entry | It only appears when OpenSubtitles has no Polish subtitles at all, `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
+| No "Polish - translated" entry | It only appears when OpenSubtitles has no Polish subtitles made by a person, `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
 | `Gemini returned 429` | A Gemini quota is used up, and the log says which one. The free tier allows few requests per minute (5 for the bigger models), so the addon waits as long as Gemini asks and tries again. If that is not enough, pick the subtitle again later: finished pieces are not sent twice. |
 | `Gemini returned 402` | The prepaid credits of the key's project are used up. Add credits in [AI Studio](https://aistudio.google.com/projects). |
 | OpenSubtitles login fails with 401 while the password is right | Node.js cuts a value in `.env` at an unquoted `#`. Write it as `OS_PASSWORD="pa#ssword"`. |

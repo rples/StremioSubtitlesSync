@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickAnchor, rankCandidates, releaseScore } from "../src/picker";
+import { pickAnchor, rankCandidates, rankTranslationSources, releaseScore } from "../src/picker";
 import type { OsSubtitle } from "../src/opensubtitles/types";
 import { decodeRef, encodeRef, slugify } from "../src/urls";
 import { parseVideoId } from "../src/addon";
@@ -85,6 +85,24 @@ test("machine translations sink to the bottom of the ranking", () => {
     sub({ fileId: 2, downloadCount: 500, fromTrusted: true }),
   ]);
   assert.equal(ranked[0]!.fileId, 2);
+});
+
+test("subtitles for a cinema recording are only translated for such a video", () => {
+  const all = [
+    sub({ fileId: 1, language: "cs", release: "Test.Movie.2026.CAM.1080p" }),
+    sub({ fileId: 2, language: "uk", release: "Test.Movie.2026.1080p.WEB-DL-GROUP" }),
+    sub({ fileId: 3, language: "ru", release: "Test.Movie.2026.HDTS", moviehashMatch: true }),
+    sub({ fileId: 4, language: "hr", release: "Test.Movie.2026.CAM" }),
+  ];
+  const idsFor = (filename: string | undefined): number[] =>
+    rankTranslationSources(all, ["cs", "uk", "ru", "hr"], filename).map((s) => s.fileId);
+
+  // A hash match belongs to this very file, whatever its name says.
+  assert.deepEqual(idsFor("Test.Movie.2026.2160p.WEB-DL-OTHER.mkv"), [3, 2]);
+  assert.deepEqual(idsFor("Test.Movie.2026.CAM-OTHER.mkv"), [3, 1, 2, 4]);
+  // ".ts" is also a file ending, which says nothing about a cinema.
+  assert.deepEqual(idsFor("Test.Movie.2026.1080p.WEB-DL.ts"), [3, 2]);
+  assert.deepEqual(idsFor(undefined), [3, 1, 2, 4]);
 });
 
 test("video ids parse into a movie or an episode", () => {
