@@ -11,9 +11,11 @@ import { parseSubtitle } from "../subtitles/parse";
 import { improveReadability } from "../subtitles/readability";
 import { toSrt, toVtt } from "../subtitles/serialize";
 import type { Cue } from "../subtitles/types";
-import { decodeHint, decodeRef, type FileRef } from "../urls";
+import { decodeHint, decodeRef, encodeRef, type FileRef } from "../urls";
 import { RateLimitedError } from "../embedded/ffprobe";
 import { embeddedReference } from "../embedded/reference";
+import { TranslationError } from "../translate/gemini";
+import { translateToPolish } from "../translate/translate";
 
 /** Aligning is not expensive, but a player may refetch, and seeking does too. */
 const outputCache = new TtlCache<string>(6 * 60 * 60_000, 200);
@@ -66,17 +68,39 @@ function send(res: Response, ext: "srt" | "vtt", body: string, cacheable = true)
 }
 
 function fail(res: Response, error: unknown, what: string): void {
-  const status =
-    error instanceof OpenSubtitlesError
-      ? (error.status ?? 502)
-      : error instanceof RateLimitedError
-        ? 503
-        : 502;
+  const status = statusOf(error);
   const message = error instanceof Error ? error.message : String(error);
   log.error(`${what} failed: ${message}`);
-  // The video host was only busy. Nothing is cached, so a retry can succeed.
-  if (error instanceof RateLimitedError) res.setHeader("Retry-After", "60");
+  // The video host or Gemini was only busy. The failure is not cached, so a
+  // retry can succeed.
+  const wasBusy =
+    error instanceof RateLimitedError || (error instanceof TranslationError && status === 503);
+  if (wasBusy) res.setHeader("Retry-After", "60");
   res.status(status >= 400 && status < 600 ? status : 502).type("text/plain").send(message);
+}
+
+function statusOf(error: unknown): number {
+  if (error instanceof OpenSubtitlesError) return error.status ?? 502;
+  if (error instanceof TranslationError) return error.status;
+  if (error instanceof RateLimitedError) return 503;
+  return 502;
+}
+
+/** Translates the text when the URL asks for it. The timing stays the same. */
+async function translateIfAsked(
+  cues: Cue[],
+  file: FileRef,
+  config: ResolvedConfig,
+): Promise<Cue[]> {
+  if (!file.translateTo) return cues;
+  if (!config.geminiApiKey) {
+    throw new TranslationError("No Gemini API key for this request", 400);
+  }
+  return translateToPolish(cues, file.lang, {
+    apiKey: config.geminiApiKey,
+    model: config.geminiModel,
+    parallel: config.geminiParallel,
+  });
 }
 
 export function subtitleRoutes(): Router {
@@ -92,8 +116,9 @@ export function subtitleRoutes(): Router {
     }
 
     try {
+      const config = configFor(req);
       const cues = parseSubtitle(await clientFor(req).fetchFile(file.fileId, file.lang));
-      send(res, ext, render(cues, ext, configFor(req)));
+      send(res, ext, render(await translateIfAsked(cues, file, config), ext, config));
     } catch (error) {
       fail(res, error, `serving file ${file.fileId}`);
     }
@@ -118,7 +143,7 @@ export function subtitleRoutes(): Router {
     const config = configFor(req);
     // The reading speed changes the output, so installs with different speeds
     // must not share a cached file.
-    const cacheKey = `${anchor.fileId}->${file.fileId}.${ext}@${config.readingSpeed}`;
+    const cacheKey = `${anchor.fileId}->${encodeRef(file)}.${ext}@${config.readingSpeed}`;
     const cached = outputCache.get(cacheKey);
     if (cached !== undefined) {
       res.setHeader("X-Subtitle-Sync", "cached");
@@ -128,7 +153,7 @@ export function subtitleRoutes(): Router {
 
     let target: Cue[];
     try {
-      target = await fetchCues(req, file);
+      target = await translateIfAsked(await fetchCues(req, file), file, config);
     } catch (error) {
       fail(res, error, `serving file ${file.fileId}`);
       return;
@@ -213,7 +238,9 @@ export function subtitleRoutes(): Router {
         );
       }
 
-      const body = render(applyAlignment(target, result), ext, config);
+      // Only now, so that a subtitle that cannot be aligned costs no translation.
+      const aligned = applyAlignment(target, result);
+      const body = render(await translateIfAsked(aligned, file, config), ext, config);
       res.setHeader(
         "X-Subtitle-Sync",
         `embedded offset=${result.offsetMs}ms ratio=${result.ratio.toFixed(5)} ` +

@@ -1,0 +1,364 @@
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import express from "express";
+import { getRouter } from "stremio-addon-sdk";
+import { parseSubtitle } from "../src/subtitles/parse";
+import { toSrt } from "../src/subtitles/serialize";
+import type { Cue } from "../src/subtitles/types";
+import { decodeRef, encodeRef } from "../src/urls";
+import { resolveConfig } from "../src/config";
+
+/**
+ * Drives the addon against a stub OpenSubtitles and a stub Gemini.
+ *
+ * The stub Gemini "translates" by putting "PL " in front of every line, so a
+ * test can see which lines went through it and that they kept their places.
+ */
+
+const ENGLISH = 100;
+const SLOVAK = 200;
+const CZECH = 300;
+const MACHINE_MADE_SLOVAK = 400;
+const POLISH = 500;
+const CZECH_FOR_BAD_KEY = 600;
+const CZECH_WITH_BLOCKED_LINE = 700;
+const CZECH_FOR_BUSY = 800;
+const CZECH_FOR_DAILY_LIMIT = 900;
+const CZECH_WITH_SKIPPED_LINE = 1000;
+const SHIFT_MS = 7_500;
+const LINE_COUNT = 400;
+/** The default GEMINI_PARALLEL: the lines are spread over that many requests. */
+const REQUESTS_PER_FILE = 8;
+
+const BLOCKED_TEXT = "blocked";
+/** The stub leaves this line out, unless it is the only one asked for. */
+const SKIPPED_TEXT = "skipped";
+
+function timeline(): Cue[] {
+  const cues: Cue[] = [];
+  let t = 30_000;
+  for (let i = 0; i < LINE_COUNT; i++) {
+    const duration = 1200 + ((i * 617) % 2600);
+    cues.push({ start: t, end: t + duration, text: `English line ${i}` });
+    t += duration + 400 + ((i * 331) % 4000);
+  }
+  return cues;
+}
+
+const REFERENCE = timeline();
+
+function shifted(text: (i: number) => string): Cue[] {
+  return REFERENCE.map((cue, i) => ({
+    start: cue.start + SHIFT_MS,
+    end: cue.end + SHIFT_MS,
+    text: text(i),
+  }));
+}
+
+const FILES: Record<number, Cue[]> = {
+  [ENGLISH]: REFERENCE,
+  [SLOVAK]: shifted((i) => `Slovensky ${i}\n<i>druhy</i>`),
+  [CZECH]: shifted((i) => `Cesky ${i}`),
+  [CZECH_FOR_BAD_KEY]: shifted((i) => `Klic ${i}`),
+  [CZECH_WITH_BLOCKED_LINE]: shifted((i) => (i === 5 ? BLOCKED_TEXT : `Blok ${i}`)),
+  [CZECH_FOR_BUSY]: shifted((i) => `Zaneprazdneny ${i}`),
+  [CZECH_WITH_SKIPPED_LINE]: shifted((i) => (i === 5 ? SKIPPED_TEXT : `Radek ${i}`)),
+  [CZECH_FOR_DAILY_LIMIT]: shifted((i) => `Limit ${i}`),
+};
+
+interface Item {
+  fileId: number;
+  language: string;
+  hash?: boolean;
+  machine?: boolean;
+}
+
+/** What the stub OpenSubtitles knows. A test changes it to suit. */
+let catalogue: Item[] = [];
+let searches: string[] = [];
+let geminiCalls = 0;
+let geminiProblem: { status: number; times: number; details?: unknown[] } | null = null;
+
+const WITHOUT_POLISH: Item[] = [
+  { fileId: ENGLISH, language: "en", hash: true },
+  { fileId: CZECH, language: "cs" },
+  { fileId: SLOVAK, language: "sk" },
+  { fileId: MACHINE_MADE_SLOVAK, language: "sk", machine: true },
+];
+
+function searchItem(item: Item): unknown {
+  return {
+    id: String(item.fileId),
+    attributes: {
+      language: item.language,
+      release: "Test.Movie.2024-GROUP",
+      download_count: 1000,
+      moviehash_match: item.hash === true,
+      machine_translated: item.machine === true,
+      files: [{ file_id: item.fileId, file_name: `file-${item.fileId}.srt` }],
+    },
+  };
+}
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => resolve(body));
+  });
+}
+
+function sendJson(res: http.ServerResponse, value: unknown, status = 200): void {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json");
+  res.end(JSON.stringify(value));
+}
+
+async function answerAsGemini(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  geminiCalls++;
+  if (req.headers["x-goog-api-key"] !== "gemini-test-key") {
+    sendJson(res, { error: { message: "API key not valid." } }, 400);
+    return;
+  }
+  if (geminiProblem && geminiProblem.times > 0) {
+    geminiProblem.times--;
+    const { status, details } = geminiProblem;
+    sendJson(res, { error: { message: "try later", details } }, status);
+    return;
+  }
+
+  const request = JSON.parse(await readBody(req));
+  const prompt = JSON.parse(request.contents[0].parts[0].text) as {
+    translate: { id: number; text: string }[];
+  };
+  if (prompt.translate.some((line) => line.text === BLOCKED_TEXT)) {
+    sendJson(res, { promptFeedback: { blockReason: "PROHIBITED_CONTENT" } });
+    return;
+  }
+
+  const lines = prompt.translate
+    .filter((line) => line.text !== SKIPPED_TEXT || prompt.translate.length === 1)
+    .map(({ id, text }) => ({ id, text: `PL ${text}` }));
+  sendJson(res, {
+    // Out of order on purpose: the ids decide, not the position.
+    candidates: [
+      { finishReason: "STOP", content: { parts: [{ text: JSON.stringify(lines.reverse()) }] } },
+    ],
+  });
+}
+
+let stub: http.Server;
+let addon: http.Server;
+let addonUrl = "";
+
+before(async () => {
+  let stubUrl = "";
+  stub = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://stub");
+
+    if (url.pathname === "/os/subtitles") {
+      const languages = (url.searchParams.get("languages") ?? "").split(",");
+      searches.push(languages.join(","));
+      const hits = catalogue.filter((item) => languages.includes(item.language));
+      sendJson(res, { data: hits.map(searchItem) });
+      return;
+    }
+    if (url.pathname === "/os/download") {
+      const fileId = JSON.parse(await readBody(req)).file_id;
+      sendJson(res, { link: `${stubUrl}/files/${fileId}` });
+      return;
+    }
+    if (url.pathname.startsWith("/files/")) {
+      res.end(toSrt(FILES[Number(url.pathname.slice("/files/".length))]!));
+      return;
+    }
+    if (url.pathname.startsWith("/gemini/models/")) {
+      await answerAsGemini(req, res);
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+  stubUrl = `http://127.0.0.1:${(stub.address() as AddressInfo).port}`;
+
+  // Must be in place before the addon modules are loaded.
+  process.env.OS_API_BASE = `${stubUrl}/os`;
+  process.env.GEMINI_API_BASE = `${stubUrl}/gemini`;
+  process.env.OS_API_KEY = "test-key";
+  process.env.LANGUAGES = "pl,en";
+  process.env.ANCHOR_LANGUAGES = "en";
+  process.env.READING_SPEED = "0";
+  delete process.env.BASE_URL;
+  delete process.env.LABELS;
+  delete process.env.GEMINI_PARALLEL;
+  delete process.env.TRANSLATE_FROM;
+
+  const { addonInterface } = await import("../src/addon.js");
+  const { runWithRequest } = await import("../src/context.js");
+  const { subtitleRoutes } = await import("../src/routes/subtitles.js");
+
+  const app = express();
+  app.use((req, _res, next) => runWithRequest(req, next));
+  app.use(subtitleRoutes());
+  app.use(getRouter(addonInterface));
+  addon = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => addon.on("listening", resolve));
+  addonUrl = `http://127.0.0.1:${(addon.address() as AddressInfo).port}`;
+});
+
+after(async () => {
+  await new Promise<void>((resolve) => addon.close(() => resolve()));
+  await new Promise<void>((resolve) => stub.close(() => resolve()));
+});
+
+beforeEach(() => {
+  process.env.GEMINI_API_KEY = "gemini-test-key";
+  catalogue = WITHOUT_POLISH;
+  searches = [];
+  geminiCalls = 0;
+  geminiProblem = null;
+});
+
+interface SubtitleEntry {
+  id: string;
+  url: string;
+  lang: string;
+  label: string;
+}
+
+let nextImdbId = 1_000_000;
+
+/** A new video every time, so no test sees another one's cached search. */
+async function requestSubtitles(): Promise<SubtitleEntry[]> {
+  const extra = "videoHash=8e245d9679d31e12&videoSize=1632335363&filename=Test.Movie.2024-GROUP.mkv";
+  const response = await fetch(`${addonUrl}/subtitles/movie/tt${nextImdbId++}/${extra}.json`);
+  assert.equal(response.status, 200);
+  return ((await response.json()) as { subtitles: SubtitleEntry[] }).subtitles;
+}
+
+function onlyTranslated(subtitles: SubtitleEntry[]): SubtitleEntry[] {
+  return subtitles.filter((s) => s.id.startsWith("translated-"));
+}
+
+test("without Polish subtitles, translated ones get an entry of their own", async () => {
+  const subtitles = await requestSubtitles();
+  const translated = onlyTranslated(subtitles);
+
+  // Slovak before Czech, and no machine-made source.
+  assert.deepEqual(
+    translated.map((s) => [s.id, s.lang, s.label]),
+    [
+      [`translated-synced-${SLOVAK}`, "Polish - translated", "[SC] From Slovak: Test.Movie.2024-GROUP"],
+      [`translated-synced-${CZECH}`, "Polish - translated", "[SC] From Czech: Test.Movie.2024-GROUP"],
+    ],
+  );
+  assert.ok(subtitles.some((s) => s.lang === "eng"), "English is still offered");
+  assert.equal(geminiCalls, 0, "nothing is translated before the user picks it");
+});
+
+test("with Polish subtitles, nothing is translated or searched for", async () => {
+  catalogue = [...WITHOUT_POLISH, { fileId: POLISH, language: "pl" }];
+  assert.deepEqual(onlyTranslated(await requestSubtitles()), []);
+  assert.deepEqual(searches, ["en,pl"]);
+});
+
+test("without a Gemini key, nothing is translated", async () => {
+  delete process.env.GEMINI_API_KEY;
+  assert.deepEqual(onlyTranslated(await requestSubtitles()), []);
+  assert.deepEqual(searches, ["en,pl"]);
+});
+
+test("a picked translation is in Polish, in order and in sync", async () => {
+  const [slovak] = onlyTranslated(await requestSubtitles());
+  const response = await fetch(slovak!.url);
+  assert.equal(response.status, 200);
+
+  const cues = parseSubtitle(await response.text());
+  assert.equal(cues.length, LINE_COUNT);
+  cues.forEach((cue, i) => {
+    assert.equal(cue.text, `PL Slovensky ${i}\n<i>druhy</i>`);
+    assert.ok(Math.abs(cue.start - REFERENCE[i]!.start) <= 40, `cue ${i} is out of sync`);
+  });
+  assert.equal(geminiCalls, REQUESTS_PER_FILE);
+
+  // As WebVTT it is a different file, but the translation is not paid for twice.
+  const again = await fetch(slovak!.url.replace(/\.srt$/, ".vtt"));
+  assert.equal(again.status, 200);
+  assert.equal(geminiCalls, REQUESTS_PER_FILE);
+});
+
+test("the same file without translation keeps its own text", async () => {
+  const response = await fetch(`${addonUrl}/_/x/${ENGLISH}.en/${SLOVAK}.sk/test.srt`);
+  assert.equal(parseSubtitle(await response.text())[0]!.text, "Slovensky 0\n<i>druhy</i>");
+});
+
+test("a blocked line costs only the few lines around it", async () => {
+  const response = await fetch(`${addonUrl}/_/s/${CZECH_WITH_BLOCKED_LINE}.cs.pl/test.srt`);
+  assert.equal(response.status, 200);
+
+  const cues = parseSubtitle(await response.text());
+  const untranslated = cues.filter((cue) => !cue.text.startsWith("PL "));
+  assert.equal(cues.length, LINE_COUNT);
+  assert.ok(untranslated.some((cue) => cue.text === BLOCKED_TEXT));
+  assert.ok(untranslated.length <= 10, `${untranslated.length} lines left untranslated`);
+});
+
+test("only a skipped line is asked for again", async () => {
+  const response = await fetch(`${addonUrl}/_/s/${CZECH_WITH_SKIPPED_LINE}.cs.pl/test.srt`);
+  const cues = parseSubtitle(await response.text());
+  assert.equal(cues[5]!.text, `PL ${SKIPPED_TEXT}`);
+  assert.equal(cues[6]!.text, "PL Radek 6");
+  assert.equal(geminiCalls, REQUESTS_PER_FILE + 1);
+});
+
+test("a busy Gemini is asked again, after the pause it asked for", async () => {
+  geminiProblem = { status: 429, times: 1, details: [{ retryDelay: "3s" }] };
+  const started = Date.now();
+  const response = await fetch(`${addonUrl}/_/s/${CZECH_FOR_BUSY}.cs.pl/test.srt`);
+  assert.equal(response.status, 200);
+  assert.equal(parseSubtitle(await response.text())[0]!.text, "PL Zaneprazdneny 0");
+  // Without a pause of its own, Gemini would be asked again after 2 seconds.
+  assert.ok(Date.now() - started >= 2900);
+});
+
+test("a spent daily quota is reported at once", async () => {
+  const violation = {
+    quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+    description: "Requests per day limit exceeded.",
+    quotaValue: "20",
+  };
+  geminiProblem = { status: 429, times: 100, details: [{ violations: [violation] }] };
+  const response = await fetch(`${addonUrl}/_/s/${CZECH_FOR_DAILY_LIMIT}.cs.pl/test.srt`);
+  assert.equal(response.status, 502);
+  assert.match(await response.text(), /Requests per day limit exceeded\. \(limit 20\)/);
+  assert.ok(geminiCalls <= REQUESTS_PER_FILE, "no request was repeated");
+});
+
+test("a rejected key fails at once and is not shown", async () => {
+  process.env.GEMINI_API_KEY = "wrong-key";
+  const response = await fetch(`${addonUrl}/_/x/${ENGLISH}.en/${CZECH_FOR_BAD_KEY}.cs.pl/test.srt`);
+  const body = await response.text();
+
+  // Not the untranslated subtitle, which the user did not ask for.
+  assert.equal(response.status, 502);
+  assert.match(body, /API key not valid/);
+  assert.doesNotMatch(body, /wrong-key/);
+});
+
+test("a translated reference survives the URL, an unknown target does not", () => {
+  const ref = { fileId: 12, lang: "sk", translateTo: "pl" } as const;
+  assert.deepEqual(decodeRef(encodeRef(ref)), ref);
+  assert.equal(decodeRef("12.sk.de"), null);
+});
+
+test("only languages that show gender like Polish can be translated from", () => {
+  process.env.TRANSLATE_FROM = "ru,en,sk";
+  try {
+    assert.deepEqual(resolveConfig(undefined).translateFrom, ["ru", "sk"]);
+  } finally {
+    delete process.env.TRANSLATE_FROM;
+  }
+});

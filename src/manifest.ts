@@ -69,6 +69,13 @@ export const manifest: Manifest = {
         "itself when OpenSubtitles does not know your file.",
     },
     {
+      key: "geminiApiKey",
+      type: "password",
+      title:
+        "Gemini API key (optional). When there are no Polish subtitles, offers " +
+        "ones translated from related languages such as Slovak, Czech or Russian.",
+    },
+    {
       key: "readingSpeed",
       type: "number",
       title:

@@ -12,20 +12,26 @@ export interface FileRef {
   fileId: number;
   /** Needed only to pick a code page if the file turns out not to be UTF-8. */
   lang: string;
+  /** Set when the text has to be translated before it is served. */
+  translateTo?: "pl";
 }
 
+/** "123.sk" for a file as it is, "123.sk.pl" for one translated into Polish. */
 export function encodeRef(ref: FileRef): string {
-  return `${ref.fileId}.${ref.lang}`;
+  const file = `${ref.fileId}.${ref.lang}`;
+  return ref.translateTo ? `${file}.${ref.translateTo}` : file;
 }
 
 export function decodeRef(token: string | undefined): FileRef | null {
   if (!token) return null;
-  const dot = token.indexOf(".");
-  const idPart = dot === -1 ? token : token.slice(0, dot);
-  const lang = dot === -1 ? "en" : token.slice(dot + 1);
+  const [idPart, langPart = "en", translateTo] = token.split(".");
   const fileId = Number(idPart);
   if (!Number.isInteger(fileId) || fileId <= 0) return null;
-  return { fileId, lang: lang.toLowerCase().replace(/[^a-z-]/g, "") || "en" };
+  const lang = langPart.toLowerCase().replace(/[^a-z-]/g, "") || "en";
+
+  if (translateTo === undefined) return { fileId, lang };
+  if (translateTo !== "pl") return null;
+  return { fileId, lang, translateTo };
 }
 
 /** A readable, safe last path segment. Players show it, so keep it tidy. */

@@ -18,6 +18,15 @@ const ISO_639_2: Record<string, string> = {
   "pt-br": "pob", "pt-pt": "por", "zh-cn": "chi", "zh-tw": "zht",
 };
 
+/**
+ * Languages that can be translated into Polish, best first.
+ *
+ * All of them are Slavic and mark the speaker's gender in the past tense, as
+ * Polish does. Bulgarian and Macedonian are left out on purpose: their usual
+ * past tense does not show it.
+ */
+export const TRANSLATABLE_LANGUAGES = ["sk", "cs", "uk", "ru", "hr", "sr", "bs", "sl"];
+
 let displayNames: Intl.DisplayNames | undefined;
 
 /** "pl" -> "Polish". Falls back to the code itself when it is not recognised. */

@@ -77,6 +77,25 @@ export function rankCandidates(list: OsSubtitle[]): OsSubtitle[] {
 }
 
 /**
+ * Subtitles worth translating, best first: exact matches, then by language in
+ * the given order, then by quality.
+ *
+ * Machine-made ones are left out. Their gender forms are guesses already, and
+ * the right gender is the reason to translate from these languages at all.
+ */
+export function rankTranslationSources(all: OsSubtitle[], languages: string[]): OsSubtitle[] {
+  const usable = all.filter(
+    (s) => languages.includes(s.language) && !s.machineTranslated && !s.aiTranslated,
+  );
+  // The sort is stable, so equal entries stay in the order of their quality.
+  return rankCandidates(usable).sort(
+    (a, b) =>
+      Number(b.moviehashMatch) - Number(a.moviehashMatch) ||
+      languages.indexOf(a.language) - languages.indexOf(b.language),
+  );
+}
+
+/**
  * Picks the timing anchor.
  *
  * Hash matches win outright. Among them the caller's preferred anchor languages

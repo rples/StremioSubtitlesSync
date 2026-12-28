@@ -6,9 +6,16 @@ import { iso639_2, languageName } from "./lang";
 import { log } from "./log";
 import { manifest } from "./manifest";
 import { OpenSubtitlesClient } from "./opensubtitles/client";
-import type { OsSubtitle } from "./opensubtitles/types";
-import { pickAnchor, rankCandidates, type Anchor } from "./picker";
-import { directUrl, embeddedUrl, slugify, syncUrl, type VideoHint } from "./urls";
+import type { OsSubtitle, SearchQuery } from "./opensubtitles/types";
+import { pickAnchor, rankCandidates, rankTranslationSources, type Anchor } from "./picker";
+import {
+  directUrl,
+  embeddedUrl,
+  slugify,
+  syncUrl,
+  type FileRef,
+  type VideoHint,
+} from "./urls";
 
 /**
  * Stremio's player also reads an optional `label` on each subtitle and shows
@@ -79,10 +86,18 @@ function languageLabel(language: string, timing: Timing, verbose: boolean): stri
  * language and the addon name, so every entry would look the same. The
  * release name says which upload this is.
  */
-function subtitleTitle(subtitle: OsSubtitle): string {
+function subtitleTitle(subtitle: OsSubtitle, translated: boolean): string {
   const name = subtitle.release || subtitle.fileName || `OpenSubtitles ${subtitle.fileId}`;
+  if (translated) return `${TITLE_PREFIX} From ${languageName(subtitle.language)}: ${name}`;
   return `${TITLE_PREFIX} ${name}`;
 }
+
+/**
+ * The language entry for translated subtitles. It is not a plain code on
+ * purpose, so they get an entry of their own in the player. Under "Polski" the
+ * player could pick one by itself, and every new pick costs a translation.
+ */
+const TRANSLATED_LABEL = "Polish - translated";
 
 export async function getSubtitles(args: SubtitlesArgs): Promise<{
   subtitles: LabelledSubtitle[];
@@ -122,14 +137,18 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
   // One search covers everything: the languages the user wants plus the ones
   // allowed to anchor. The hash goes along so OpenSubtitles can flag the
   // subtitles that belong to this exact file.
-  const all = await client.search({
+  const query: SearchQuery = {
     type: video.type,
     imdbId: video.imdbId,
     season: video.type === "episode" ? video.season : undefined,
     episode: video.type === "episode" ? video.episode : undefined,
     moviehash: args.extra.videoHash,
     languages: [...new Set([...config.languages, ...config.anchorLanguages])],
-  });
+  };
+  const found = await client.search(query);
+
+  const translate = needsTranslation(found, config);
+  const all = translate ? await addTranslationSources(client, query, found, config) : found;
 
   if (all.length === 0) {
     return { subtitles: [], cacheMaxAge: 1800 };
@@ -163,18 +182,18 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
 
   const subtitles: LabelledSubtitle[] = [];
   for (const language of config.languages) {
-    const inLanguage = all.filter((s) => s.language === language);
-    if (inLanguage.length === 0) continue;
-
-    // Hash matches need no work, so they go first and take the top slots.
-    const exact = rankCandidates(inLanguage.filter((s) => s.moviehashMatch));
-    const rest = rankCandidates(inLanguage.filter((s) => !s.moviehashMatch));
+    const translated = translate && language === "pl";
+    const candidates = translated
+      ? rankTranslationSources(all, config.translateFrom)
+      : candidatesIn(language, all);
 
     let offered = 0;
-    for (const subtitle of [...exact, ...rest]) {
+    for (const subtitle of candidates) {
       if (offered >= config.maxPerLang) break;
 
-      const ref = { fileId: subtitle.fileId, lang: subtitle.language };
+      const ref: FileRef = { fileId: subtitle.fileId, lang: subtitle.language };
+      if (translated) ref.translateTo = "pl";
+
       const entry = buildEntry(subtitle.moviehashMatch, anchor, embedded, ref, hint, {
         base,
         configToken,
@@ -187,10 +206,12 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
       if (entry.timing === "unsynced" && !config.includeUnsynced) continue;
 
       subtitles.push({
-        id: `${entry.timing}-${subtitle.fileId}`,
+        id: `${translated ? "translated-" : ""}${entry.timing}-${subtitle.fileId}`,
         url: entry.url,
-        lang: languageLabel(language, entry.timing, config.verboseLabels),
-        label: subtitleTitle(subtitle),
+        lang: translated
+          ? TRANSLATED_LABEL
+          : languageLabel(language, entry.timing, config.verboseLabels),
+        label: subtitleTitle(subtitle, translated),
       });
       offered++;
     }
@@ -210,6 +231,48 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
   };
 }
 
+/** Hash matches need no work, so they go first and take the top slots. */
+function candidatesIn(language: string, all: OsSubtitle[]): OsSubtitle[] {
+  const inLanguage = all.filter((s) => s.language === language);
+  const exact = rankCandidates(inLanguage.filter((s) => s.moviehashMatch));
+  const rest = rankCandidates(inLanguage.filter((s) => !s.moviehashMatch));
+  return [...exact, ...rest];
+}
+
+/** Only when the user wants Polish, and OpenSubtitles has none for this video. */
+function needsTranslation(found: OsSubtitle[], config: ResolvedConfig): boolean {
+  if (!config.geminiApiKey) return false;
+  if (!config.languages.includes("pl")) return false;
+  return !found.some((s) => s.language === "pl");
+}
+
+/**
+ * Adds the subtitles that can be translated into Polish.
+ *
+ * This is a search of its own, because OpenSubtitles returns results in pages.
+ * With eight more languages in the first search, the ones the user asked for
+ * could be pushed off the page. A failure here only means no translations.
+ */
+async function addTranslationSources(
+  client: OpenSubtitlesClient,
+  query: SearchQuery,
+  found: OsSubtitle[],
+  config: ResolvedConfig,
+): Promise<OsSubtitle[]> {
+  const languages = config.translateFrom.filter((l) => !query.languages.includes(l));
+  if (languages.length === 0) return found;
+
+  try {
+    const sources = await client.search({ ...query, languages });
+    log.info(`no Polish subtitles, found ${sources.length} in languages close to Polish`);
+    return [...found, ...sources];
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log.warn(`search for subtitles to translate failed: ${message}`);
+    return found;
+  }
+}
+
 /**
  * Chooses how to serve one candidate, best evidence first.
  *
@@ -222,7 +285,7 @@ function buildEntry(
   isExact: boolean,
   anchor: Anchor | null,
   embedded: boolean,
-  ref: { fileId: number; lang: string },
+  ref: FileRef,
   hint: VideoHint,
   url: { base: string; configToken: string; slug: string; ext: string },
 ): { timing: Timing; url: string } {
@@ -263,6 +326,15 @@ function buildEntry(
     return {
       timing: "synced-weak",
       url: syncUrl(url.base, url.configToken, anchorRef, ref, url.slug, url.ext),
+    };
+  }
+
+  // The best release name match is the weak reference itself. Its timing is as
+  // good a guess as that of everything aligned to it, so use it as it is.
+  if (ref.translateTo && anchor?.subtitle.fileId === ref.fileId) {
+    return {
+      timing: "synced-weak",
+      url: directUrl(url.base, url.configToken, ref, url.slug, url.ext),
     };
   }
 

@@ -8,6 +8,8 @@
  * User data wins where present; the environment fills the rest.
  */
 
+import { TRANSLATABLE_LANGUAGES } from "./lang";
+
 export interface RawUserConfig {
   osApiKey?: string;
   osUsername?: string;
@@ -20,6 +22,7 @@ export interface RawUserConfig {
   unsynced?: string;
   torboxApiKey?: string;
   readingSpeed?: string;
+  geminiApiKey?: string;
 }
 
 export interface ResolvedConfig {
@@ -53,6 +56,16 @@ export interface ResolvedConfig {
    * on screen longer, or are merged with a neighbour. 0 turns that off.
    */
   readingSpeed: number;
+  /**
+   * Gemini API key. With it, a video without Polish subtitles gets ones
+   * translated from a related language. Without it, nothing is translated.
+   */
+  geminiApiKey: string | undefined;
+  geminiModel: string;
+  /** How many requests one translation sends at the same time. */
+  geminiParallel: number;
+  /** Languages to translate into Polish from, best first. */
+  translateFrom: string[];
   /** How many stretches of the file to sample. */
   embeddedWindows: number;
   /** How long each stretch is. Traffic is roughly windows x seconds x bitrate. */
@@ -110,10 +123,19 @@ export function resolveConfig(raw: RawUserConfig | undefined): ResolvedConfig {
     includeUnsynced: isOn(user.unsynced ?? process.env.INCLUDE_UNSYNCED),
     torboxApiKey: (user.torboxApiKey ?? process.env.TORBOX_API_KEY ?? "").trim() || undefined,
     readingSpeed: readingSpeed(user.readingSpeed ?? process.env.READING_SPEED),
+    geminiApiKey: (user.geminiApiKey ?? process.env.GEMINI_API_KEY ?? "").trim() || undefined,
+    geminiModel: (process.env.GEMINI_MODEL ?? "").trim() || DEFAULT_GEMINI_MODEL,
+    geminiParallel: bounded(process.env.GEMINI_PARALLEL, 8, 1, 30),
+    translateFrom: envList("TRANSLATE_FROM", TRANSLATABLE_LANGUAGES).filter((language) =>
+      TRANSLATABLE_LANGUAGES.includes(language),
+    ),
     embeddedWindows: bounded(process.env.EMBEDDED_WINDOWS, 6, 1, 20),
     embeddedWindowSeconds: bounded(process.env.EMBEDDED_WINDOW_SECONDS, 20, 5, 300),
   };
 }
+
+/** Fast and cheap. Related languages do not need a bigger model. */
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 /** A slow, comfortable pace. Netflix times adult subtitles for 17 to 20. */
 const DEFAULT_READING_SPEED = 12;

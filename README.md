@@ -45,6 +45,9 @@ already in sync. No more pressing the subtitle delay button every few minutes.
   from the file's seek index: under 1 MB, even for a 55 GB remux.
 - **Refuses to guess.** If the match is not convincing, the subtitle is left
   out instead of being shifted to the wrong place.
+- **Translates when there is no Polish.** With a Gemini API key, a video without
+  Polish subtitles gets ones translated from Slovak, Czech or another language
+  that shows the speaker's gender, so "byłem" and "byłam" come out right.
 - **Fits into Stremio's menu.** Subtitles appear under the normal language
   entries ("English", "Polski") next to other addons.
 - **Careful with your OpenSubtitles quota.** Nothing is downloaded until you
@@ -93,6 +96,7 @@ The details are in [How it works in depth](#how-it-works-in-depth).
 | An [OpenSubtitles API key](https://www.opensubtitles.com/consumers) | Search and download subtitles. Free. |
 | An OpenSubtitles account (optional, recommended) | A bigger daily download quota than anonymous use. |
 | A [TorBox](https://torbox.app) account and API key (optional) | Reference B: sync files that OpenSubtitles does not know. |
+| A [Gemini API key](https://aistudio.google.com/apikey) (optional) | Translate subtitles into Polish when there are none. |
 | [ffprobe](https://ffmpeg.org) on the PATH (optional) | Reference B: list the video's subtitle tracks. Part of FFmpeg. |
 | Windows (optional) | Only for running it as a Windows service. The addon itself runs anywhere Node.js does. |
 
@@ -195,6 +199,10 @@ Changes to `.env` need a restart of the addon.
 | `LABELS` | `iso` | `iso` or `verbose`. See [What you see in the player](#what-you-see-in-the-player). |
 | `READING_SPEED` | `12` | Reading speed in characters per second (5 to 30). Lower keeps subtitles on screen longer. `0` leaves the timing as uploaded. See [What you see in the player](#what-you-see-in-the-player). |
 | `FORMAT` | `srt` | `srt` or `vtt`. |
+| `GEMINI_API_KEY` | | Enables [translation into Polish](#translation-into-polish). Leave empty to switch it off. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model that translates. `gemini-3.6-flash` makes fewer gender mistakes, but needs a paid key to be fast enough. |
+| `GEMINI_PARALLEL` | `8` | How many requests one translation sends at the same time (1 to 30). With a paid key, `24` is much faster. |
+| `TRANSLATE_FROM` | `sk,cs,uk,ru,hr,sr,bs,sl` | Languages to translate from, best first. Other languages are ignored. |
 | `TORBOX_API_KEY` | | Enables reference B. Leave empty to switch it off. |
 | `FFPROBE_PATH` | `ffprobe` | Path to ffprobe if it is not on the PATH. |
 | `EMBEDDED_WINDOWS` | `6` | Reference B fallback: how many stretches of the file to sample (1 to 20). |
@@ -267,6 +275,28 @@ Subtitles are listed in this order: exact matches first, then the rest by
 quality (downloads, rating, trusted uploader). Machine-translated subtitles come
 last.
 
+### Translation into Polish
+
+With `GEMINI_API_KEY` set and `pl` in `LANGUAGES`, a video that has no Polish
+subtitles on OpenSubtitles gets an extra language entry, **Polish - translated**.
+Each title names the source, for example `[SC] From Slovak: Movie.2024-GROUP`.
+Translated subtitles are synced like all others.
+
+- **Only from languages that show gender.** Slovak "bola som" says that a woman
+  speaks, and so does Polish "byłam". English "I was" does not, so a translation
+  from English has to guess. Possible sources are Slovak, Czech, Ukrainian,
+  Russian, Croatian, Serbian, Bosnian and Slovenian. Machine-made subtitles are
+  never used as a source.
+- **Nothing is translated until you pick one.** The entry is kept apart from
+  "Polski", so the player does not start a translation by itself.
+- **The first time takes a while.** The text is sent to Gemini in several pieces
+  at once. If the player stops waiting, the translation goes on: pick the
+  subtitle again a moment later. Finished pieces are kept in memory for a week,
+  or until the addon restarts.
+- **It is not free of mistakes.** The model sometimes picks the wrong gender or
+  turns a polite "Pan" into "ty". Lines that Gemini refuses stay in the source
+  language. If that is more than one line in ten, the subtitle is not served.
+
 ### Time to read
 
 Many subtitle files are timed for fast readers. Before a subtitle is served,
@@ -301,6 +331,9 @@ header with the offset, frame rate ratio and match strength.
 | The TV or phone cannot reach the addon | Open `http://<PC address>:7000/health` on the phone. If it fails, set your home network to the Private profile in Windows. |
 | `Failed to load external subtitles` | The log shows why. `429 Too Many Requests` means TorBox refused reads while you stream from it: try again a minute later, or set `EMBEDDED_CONCURRENCY=1`. `client closed the connection` means the first sync took longer than the player waits (about 10 seconds), which happens when a file has no usable index. Pick the subtitle again once the log shows the reference was read. |
 | `No confident alignment` in the log | The reference and the subtitle do not match well enough, or the reference is too thin. The subtitle is refused on purpose rather than shifted to a wrong place. Try another subtitle. |
+| No "Polish - translated" entry | It only appears when OpenSubtitles has no Polish subtitles at all, `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
+| `Gemini returned 429` | A Gemini quota is used up, and the log says which one. The free tier allows few requests per minute (5 for the bigger models), so the addon waits as long as Gemini asks and tries again. If that is not enough, pick the subtitle again later: finished pieces are not sent twice. |
+| `Gemini returned 402` | The prepaid credits of the key's project are used up. Add credits in [AI Studio](https://aistudio.google.com/projects). |
 | OpenSubtitles login fails with 401 while the password is right | Node.js cuts a value in `.env` at an unquoted `#`. Write it as `OS_PASSWORD="pa#ssword"`. |
 | `download quota remaining: 0` | The daily OpenSubtitles quota is used up. Log in with an account, or wait until the next day. |
 
@@ -319,7 +352,9 @@ header with the offset, frame rate ratio and match strength.
   that can only read the project and write its logs.
 - **What leaves your network:** searches and downloads to OpenSubtitles, and,
   with a TorBox key, account listings and small range reads of your own files
-  to TorBox.
+  to TorBox. With a Gemini key, the text of the subtitles you translate goes to
+  Google, without the file name or any details about you. On the free tier
+  Google may use it to improve its products.
 
 ## How it works in depth
 
@@ -434,6 +469,8 @@ describes the whole job:
 /<config>/f/<videoHint>/<fileId>.<lang>/<name>.srt          align to the video
 ```
 
+A file written as `<fileId>.<lang>.pl` is translated into Polish as well.
+
 `<config>` is `_` when everything comes from `.env`.
 
 ### OpenSubtitles quota
@@ -485,8 +522,11 @@ src/
     parse.ts            SRT, WebVTT and ASS to cues
     serialize.ts        Cues back to SRT or WebVTT
     align.ts            The alignment algorithm
+  translate/
+    translate.ts        Splits a subtitle into pieces and translates them
+    gemini.ts           Gemini REST client: retries, answer checks
   routes/
-    subtitles.ts        Serves a subtitle as uploaded or aligned
+    subtitles.ts        Serves a subtitle as uploaded, aligned or translated
 service/
   SubtitleSyncService.cs  Windows service wrapper
   install.ps1             Builds and installs the service
@@ -504,6 +544,7 @@ an API key or a signed link.
 npm run check:torbox     # account listing, hash cross-check, track listing
 npm run check:tracks     # subtitle tracks of files in the account (header reads only)
 npm run check:extract    # a real sampled read, with events per stretch
+npm run check:translate  # a few Slovak lines through the real Gemini
 npx tsx scripts/align-debug.ts ref.json target.json   # why an alignment failed
 ```
 
@@ -533,7 +574,7 @@ reads those files.
 ## Disclaimer
 
 This is an independent project. It is not affiliated with, endorsed by, or
-connected to Stremio, OpenSubtitles or TorBox. You are responsible for following
+connected to Stremio, OpenSubtitles, TorBox or Google. You are responsible for following
 the terms of the services you use it with.
 
 ## Acknowledgements
