@@ -139,10 +139,10 @@ reach a local addon.
 
 The addon runs on your PC. Other devices on the same network can use it:
 
-1. **Let other devices reach the PC.** On Windows, your home network must use
-   the **Private** network profile. Windows Firewall blocks Node.js on **Public**
-   networks, and a block rule wins over any allow rule. Test it by opening
-   `http://<PC address>:7000/health` on your phone.
+1. **Let other devices reach the PC.** Windows Firewall must allow Node.js for
+   the profile your home network uses, **Private** or **Public**. A block rule
+   wins over any allow rule. Test it by opening `http://<PC address>:7000/health`
+   on your phone.
 2. **Give the PC a fixed address** in your router (a DHCP reservation). If the
    address changes, the addon stops working until you install it again.
 3. **Install the addon with the PC's network address,** for example
@@ -150,32 +150,40 @@ The addon runs on your PC. Other devices on the same network can use it:
    every device on your account.
 
 Stremio's TV and phone apps cannot add an addon by URL, so the install has to
-happen on a computer. That is where it gets tricky: Stremio web and the Stremio
-desktop app block requests from the web page to addresses on your home network.
-Two ways around it:
+happen on a computer. That is where it gets tricky. The Stremio website runs on
+`https` and loads addons in a background script, where browsers block plain
+`http` addresses. Only `127.0.0.1` is an exception. The desktop app has the same
+limit. Allowing local network access or insecure content for the site is not
+enough.
 
-- **Option 1: a browser.** Install from [web.stremio.com](https://web.stremio.com)
-  in Chrome and allow access to your local network when Chrome asks. If it does
-  not ask, open `chrome://settings/content/siteDetails?site=https%3A%2F%2Fweb.stremio.com`
-  and allow the local network permission there. On the PC itself, keep a second
-  install with `http://127.0.0.1:7000/manifest.json` for the desktop app.
-- **Option 2: one address for every device.** Use a [nip.io](https://nip.io)
-  name, which points to the IP address written in it, for example
-  `192.168.1.16.nip.io`. On the PC, point that name at itself by adding this line
-  to `C:\Windows\System32\drivers\etc\hosts` as administrator:
+What works is a temporary Chrome window that trusts only the addon's address.
+You need it once, because Stremio saves the addon in your account:
 
-  ```
-  127.0.0.1 192.168.1.16.nip.io
-  ```
+1. Run this in PowerShell, with your PC's address in place of `192.168.1.16`. It
+   uses an empty profile, so your normal Chrome does not change:
 
-  Then run `ipconfig /flushdns`, restart Stremio, and install
-  `http://192.168.1.16.nip.io:7000/manifest.json` from the desktop app. The PC
-  now reaches the addon through `127.0.0.1`, which the desktop app allows, and
-  the TV reaches it through `192.168.1.16`. Some routers block such names
-  ("DNS rebind protection"). This option depends on nip.io being available.
+   ```powershell
+   & "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" --user-data-dir="$env:TEMP\stremio-setup" --no-first-run --unsafely-treat-insecure-origin-as-secure=http://192.168.1.16:7000 --disable-features=LocalNetworkAccessChecks https://web.stremio.com/#/addons
+   ```
 
-Subtitle links always use the address a device connected to, so one install
-serves all devices correctly.
+2. In that window, log in with the Stremio account your TV uses, then add
+   `http://192.168.1.16:7000/manifest.json`.
+3. Close the window and delete its folder, which holds your Stremio login:
+
+   ```powershell
+   Remove-Item "$env:TEMP\stremio-setup" -Recurse -Force
+   ```
+
+4. Restart Stremio on the TV.
+
+Do not use that window for anything else: one of Chrome's protections for home
+networks is off in it.
+
+Keep a second install with `http://127.0.0.1:7000/manifest.json` for the PC
+itself. Each device reaches only one of the two, so nothing is listed twice.
+
+Subtitle links always use the address a device connected to, so they work on
+every device.
 
 ## Configuration
 
@@ -327,8 +335,9 @@ header with the offset, frame rate ratio and match strength.
 | No subtitles from this addon in the menu | Look for a `tt...: hash ..., size ..., filename ...` line in the log. **No line:** Stremio never asked, see the rows below. **All "no":** your stream addon sends no file details, so there is nothing to find the file by. Try another stream. **Line present but 0 subtitles offered:** no reference was found, see [Limits](#limits). |
 | Subtitles are listed under their own entries, not "English" | The install still uses `labels=verbose`. Settings from `/configure` live in the install URL, so remove the addon and install it again. |
 | Stremio web: `Permission was denied for this request to access the loopback address space` | Chrome blocks web.stremio.com from calling your own PC. Allow the local network permission for the site in Chrome's site settings. |
-| `Failed to get addon manifest ... Failed to fetch` when adding the addon | The Stremio app blocked the request to a home network address, so it never reached the addon. Use one of the two options in [On a TV or phone](#on-a-tv-or-phone). |
-| The TV or phone cannot reach the addon | Open `http://<PC address>:7000/health` on the phone. If it fails, set your home network to the Private profile in Windows. |
+| `Failed to get addon manifest ... Failed to fetch` when adding the addon | The browser or the Stremio app blocked the request to a home network address, so it never reached the addon. Use the temporary Chrome window in [On a TV or phone](#on-a-tv-or-phone). |
+| The TV or phone cannot reach the addon | Open `http://<PC address>:7000/health` on the phone. If it fails, check that the PC still has the same address, and that Windows Firewall allows Node.js for your network's profile. |
+| `ffprobe could not read the media: spawn ... ENOENT` | The addon cannot start ffprobe. Install FFmpeg, or set `FFPROBE_PATH` to the full path of `ffprobe.exe`. The Windows service runs as its own account, so it also needs read access to that folder: `icacls "<ffmpeg folder>" /grant "NT SERVICE\SubtitleSync:(OI)(CI)RX"`. |
 | `Failed to load external subtitles` | The log shows why. `429 Too Many Requests` means TorBox refused reads while you stream from it: try again a minute later, or set `EMBEDDED_CONCURRENCY=1`. `client closed the connection` means the first sync took longer than the player waits (about 10 seconds), which happens when a file has no usable index. Pick the subtitle again once the log shows the reference was read. |
 | `No confident alignment` in the log | The reference and the subtitle do not match well enough, or the reference is too thin. The subtitle is refused on purpose rather than shifted to a wrong place. Try another subtitle. |
 | No "Polish - translated" entry | It only appears when OpenSubtitles has no Polish subtitles at all, `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
@@ -569,7 +578,7 @@ reads those files.
   frame rate ratio. It cannot fix a subtitle that needs different offsets in
   different scenes.
 - **Stremio web and desktop block home network addresses.** See
-  [On a TV or phone](#on-a-tv-or-phone) for the workarounds.
+  [On a TV or phone](#on-a-tv-or-phone) for the way around it.
 
 ## Disclaimer
 
