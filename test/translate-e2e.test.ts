@@ -328,7 +328,7 @@ function onlyTranslated(subtitles: SubtitleEntry[]): SubtitleEntry[] {
   return subtitles.filter((s) => s.id.startsWith("translated-"));
 }
 
-test("without Polish subtitles, translated ones get an entry of their own", async () => {
+test("without Polish subtitles, translated ones are listed as Polish", async () => {
   const subtitles = await requestSubtitles();
   const translated = onlyTranslated(subtitles);
 
@@ -336,8 +336,8 @@ test("without Polish subtitles, translated ones get an entry of their own", asyn
   assert.deepEqual(
     translated.map((s) => [s.id, s.lang, s.label]),
     [
-      [`translated-synced-${SLOVAK}`, "Polish - translated", "[SC] From Slovak: Test.Movie.2024-GROUP"],
-      [`translated-synced-${CZECH}`, "Polish - translated", "[SC] From Czech: Test.Movie.2024-GROUP"],
+      [`translated-synced-${SLOVAK}`, "pol", "[SC] From Slovak: Test.Movie.2024-GROUP"],
+      [`translated-synced-${CZECH}`, "pol", "[SC] From Czech: Test.Movie.2024-GROUP"],
     ],
   );
   assert.ok(subtitles.some((s) => s.lang === "eng"), "English is still offered");
@@ -363,14 +363,26 @@ test("AI-made Polish subtitles are marked and do not stop the translation", asyn
   catalogue = [...WITHOUT_POLISH, { fileId: AI_MADE_POLISH, language: "pl", ai: true }];
   const subtitles = await requestSubtitles();
 
+  // The AI-made one first: a player may take the first Polish one by itself,
+  // and a translated one would cost money.
   assert.deepEqual(
     subtitles.filter((s) => s.lang === "pol").map((s) => s.label),
-    ["[SC] AI-made: Test.Movie.2024-GROUP"],
+    [
+      "[SC] AI-made: Test.Movie.2024-GROUP",
+      "[SC] From Slovak: Test.Movie.2024-GROUP",
+      "[SC] From Czech: Test.Movie.2024-GROUP",
+    ],
   );
-  assert.deepEqual(
-    onlyTranslated(subtitles).map((s) => s.id),
-    [`translated-synced-${SLOVAK}`, `translated-synced-${CZECH}`],
-  );
+});
+
+test("with verbose labels, translated ones get an entry of their own", async () => {
+  process.env.LABELS = "verbose";
+  try {
+    const translated = onlyTranslated(await requestSubtitles());
+    assert.deepEqual(translated.map((s) => s.lang), ["Polish - translated", "Polish - translated"]);
+  } finally {
+    delete process.env.LABELS;
+  }
 });
 
 test("without a key, nothing is translated", async () => {

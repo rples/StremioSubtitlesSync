@@ -312,11 +312,15 @@ as translated by a machine or AI rank lower, and their title says `AI-made`.
 ### Translation into Polish
 
 With `OPENAI_API_KEY` or `GEMINI_API_KEY` set and `pl` in `LANGUAGES`, a video that has no Polish
-subtitles on OpenSubtitles gets an extra language entry, **Polish - translated**.
-AI-made Polish subtitles do not count: they stay in the list under "Polski", but
-they often get the gender wrong, so the extra entry appears next to them.
+subtitles on OpenSubtitles gets translated ones, listed under "Polski".
+AI-made Polish subtitles do not count, because they often get the gender wrong.
+They stay in the list, before the translated ones.
 Each title names the source, for example `[SC] From Slovak: Movie.2024-GROUP`.
 Translated subtitles are synced like all others.
+
+Stremio on Android TV does not show these titles, only the name of the addon. There,
+count the lines: first the AI-made subtitles, if there are any, then the translated
+ones, best first.
 
 - **Only from languages that show gender.** Slovak "bola som" says that a woman
   speaks, and so does Polish "byłam". English "I was" does not, so a translation
@@ -343,8 +347,11 @@ Translated subtitles are synced like all others.
 - **No subtitles made for a cinema recording.** With `CAM`, `TS` or similar in the
   name they do not fit other versions of the film, so they are left out, unless
   your video is such a recording too.
-- **Nothing is translated until you pick one.** The entry is kept apart from
-  "Polski", so the player does not start a translation by itself.
+- **Nothing is translated until a subtitle is picked.** But if Polish is your subtitle
+  language in Stremio, the player picks the first Polish subtitle by itself. When a
+  film has no AI-made ones, that is a translated one, and it is paid for. To avoid
+  that, set `LABELS=verbose`: translations then get an entry of their own, "Polish -
+  translated", which Android TV shows without a name.
 - **The first time takes a while.** The text is sent to the service in many pieces
   at once. If the player stops waiting, the translation goes on: pick the
   subtitle again a moment later.
@@ -403,7 +410,7 @@ header with the offset, frame rate ratio and match strength.
 | `ffprobe could not read the media: spawn ... ENOENT` | The addon cannot start ffprobe. Install FFmpeg, or set `FFPROBE_PATH` to the full path of `ffprobe.exe`. The Windows service runs as its own account, so it also needs read access to that folder: `icacls "<ffmpeg folder>" /grant "NT SERVICE\SubtitleSync:(OI)(CI)RX"`. |
 | `Failed to load external subtitles` | The log shows why. `429 Too Many Requests` means TorBox refused reads while you stream from it: try again a minute later, or set `EMBEDDED_CONCURRENCY=1`. `client closed the connection` means the first sync took longer than the player waits (about 10 seconds), which happens when a file has no usable index. Pick the subtitle again once the log shows the reference was read. |
 | `No confident alignment` in the log | The reference and the subtitle do not match well enough, or the reference is too thin. The subtitle is refused on purpose rather than shifted to a wrong place. Try another subtitle. |
-| No "Polish - translated" entry | The player can show a list from up to 5 minutes ago, or from up to 6 hours ago if it was fetched with an addon older than December 29, 2026. Pick another version of the video, or clear the cache of the Stremio app. Otherwise: the entry only appears when OpenSubtitles has no Polish subtitles made by a person, `OPENAI_API_KEY` or `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
+| No translated subtitles under "Polski" | The player can show a list from up to 5 minutes ago, or from up to 6 hours ago if it was fetched with an addon older than December 29, 2026. Pick another version of the video, or clear the cache of the Stremio app. Otherwise: they only appear when OpenSubtitles has no Polish subtitles made by a person, `OPENAI_API_KEY` or `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
 | `Gemini returned 429` | A Gemini quota is used up, and the log says which one. The free tier allows few requests per minute (5 for the bigger models), so the addon waits as long as Gemini asks and tries again. If that is not enough, pick the subtitle again later: finished pieces are not sent twice. |
 | `OpenAI returned 429` with `credit_balance_exhausted` or `insufficient_quota` | The OpenAI account has no credit left. Add some in the [billing settings](https://platform.openai.com/settings/organization/billing). |
 | `Gemini returned 402` | The prepaid credits of the key's project are used up. Add credits in [AI Studio](https://aistudio.google.com/projects). |

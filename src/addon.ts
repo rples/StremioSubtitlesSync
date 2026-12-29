@@ -88,6 +88,14 @@ function languageLabel(language: string, timing: Timing, verbose: boolean): stri
 }
 
 /**
+ * Translated subtitles go under the normal Polish entry. Stremio on Android TV
+ * shows any label that is not a language code as a blank line.
+ */
+function translatedLabel(verbose: boolean): string {
+  return verbose ? "Polish - translated" : iso639_2("pl");
+}
+
+/**
  * The entry's title in the player menu. Without it Stremio shows only the
  * language and the addon name, so every entry would look the same. The
  * release name says which upload this is.
@@ -98,13 +106,6 @@ function subtitleTitle(subtitle: OsSubtitle, translated: boolean): string {
   if (isMachineMade(subtitle)) return `${TITLE_PREFIX} AI-made: ${name}`;
   return `${TITLE_PREFIX} ${name}`;
 }
-
-/**
- * The language entry for translated subtitles. It is not a plain code on
- * purpose, so they get an entry of their own in the player. Under "Polski" the
- * player could pick one by itself, and every new pick costs a translation.
- */
-const TRANSLATED_LABEL = "Polish - translated";
 
 /**
  * How long the player may keep a list. Short, so that a new subtitle, a changed
@@ -199,6 +200,8 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
     candidates: candidatesIn(language, all),
   }));
   if (translate) {
+    // Last, so a player that takes the first Polish entry by itself takes one
+    // that costs nothing, if there is any.
     groups.push({
       language: "pl",
       translated: true,
@@ -233,7 +236,7 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
         id: `${translated ? "translated-" : ""}${entry.timing}-${subtitle.fileId}`,
         url: entry.url,
         lang: translated
-          ? TRANSLATED_LABEL
+          ? translatedLabel(config.verboseLabels)
           : languageLabel(language, entry.timing, config.verboseLabels),
         label: subtitleTitle(subtitle, translated),
       });
