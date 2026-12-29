@@ -106,10 +106,16 @@ function subtitleTitle(subtitle: OsSubtitle, translated: boolean): string {
  */
 const TRANSLATED_LABEL = "Polish - translated";
 
+/**
+ * How long the player may keep a list. Short, so that a new subtitle, a changed
+ * setting or an update of the addon shows up soon. Asking again is cheap,
+ * because the searches behind the list are cached here.
+ */
+const LIST_MAX_AGE_SECONDS = 5 * 60;
+
 export async function getSubtitles(args: SubtitlesArgs): Promise<{
   subtitles: LabelledSubtitle[];
   cacheMaxAge?: number;
-  staleRevalidate?: number;
   staleError?: number;
 }> {
   const config = resolveConfig(args.config);
@@ -233,17 +239,10 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
   }
 
   log.info(`${args.id}: offering ${subtitles.length} subtitles`);
-  if (subtitles.length === 0) {
-    // Often a passing problem: a busy file host, a spent quota, a stream that
-    // came without details. Stremio would otherwise keep the empty list for hours.
-    return { subtitles, cacheMaxAge: 300 };
-  }
-  return {
-    subtitles,
-    cacheMaxAge: 6 * 3600,
-    staleRevalidate: 24 * 3600,
-    staleError: 7 * 24 * 3600,
-  };
+  if (subtitles.length === 0) return { subtitles, cacheMaxAge: LIST_MAX_AGE_SECONDS };
+
+  // While the addon does not answer, an old list is better than none.
+  return { subtitles, cacheMaxAge: LIST_MAX_AGE_SECONDS, staleError: 7 * 24 * 3600 };
 }
 
 /** Hash matches need no work, so they go first and take the top slots. */

@@ -312,6 +312,15 @@ test("without Polish subtitles, translated ones get an entry of their own", asyn
   assert.equal(geminiCalls, 0, "nothing is translated before the user picks it");
 });
 
+test("the player does not keep a list for long", async () => {
+  // Otherwise the TV goes on showing a list from before an update.
+  const response = await fetch(`${addonUrl}/subtitles/movie/tt0111161.json`);
+  const header = response.headers.get("cache-control") ?? "";
+  const seconds = Number(/max-age=(\d+)/.exec(header)?.[1]);
+  assert.ok(seconds > 0 && seconds <= 600, header);
+  assert.doesNotMatch(header, /stale-while-revalidate/);
+});
+
 test("with Polish subtitles, nothing is translated or searched for", async () => {
   catalogue = [...WITHOUT_POLISH, { fileId: POLISH, language: "pl" }];
   assert.deepEqual(onlyTranslated(await requestSubtitles()), []);
