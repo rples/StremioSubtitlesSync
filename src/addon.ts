@@ -213,7 +213,10 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
       if (offered >= config.maxPerLang) break;
 
       const ref: FileRef = { fileId: subtitle.fileId, lang: subtitle.language };
-      if (translated) ref.translateTo = "pl";
+      if (translated) {
+        ref.translateTo = "pl";
+        ref.imdbId = video.imdbId;
+      }
 
       const entry = buildEntry(subtitle.moviehashMatch, anchor, embedded, ref, hint, {
         base,

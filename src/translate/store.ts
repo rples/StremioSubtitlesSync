@@ -12,14 +12,14 @@ import { log } from "../log";
  */
 
 /** An empty TRANSLATIONS_DIR switches the storage off. */
-function folder(): string | undefined {
+export function storageFolder(): string | undefined {
   const dir = (process.env.TRANSLATIONS_DIR ?? "translations").trim();
   return dir === "" ? undefined : path.resolve(dir);
 }
 
 /** The stored texts, or undefined when there are none that can be used. */
 export async function loadTexts(key: string, count: number): Promise<string[] | undefined> {
-  const dir = folder();
+  const dir = storageFolder();
   if (!dir) return undefined;
 
   const file = path.join(dir, `${key}.json`);
@@ -35,18 +35,23 @@ export async function loadTexts(key: string, count: number): Promise<string[] | 
 }
 
 export async function saveTexts(key: string, texts: string[]): Promise<void> {
-  const dir = folder();
+  await writeStoredFile(`${key}.json`, JSON.stringify(texts));
+}
+
+/** Writes a file in the storage folder. The name may contain a subfolder. */
+export async function writeStoredFile(name: string, content: string): Promise<void> {
+  const dir = storageFolder();
   if (!dir) return;
 
-  const file = path.join(dir, `${key}.json`);
+  const file = path.join(dir, name);
   // Written under another name first, so a crash cannot leave half a file.
   const unfinished = `${file}.${randomUUID()}.tmp`;
   try {
-    await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(unfinished, JSON.stringify(texts), "utf8");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(unfinished, content, "utf8");
     await fs.rename(unfinished, file);
   } catch (error) {
-    log.warn(`could not store a translation in ${dir}: ${messageOf(error)}`);
+    log.warn(`could not write ${file}: ${messageOf(error)}`);
   }
 }
 

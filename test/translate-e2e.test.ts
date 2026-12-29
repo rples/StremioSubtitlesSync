@@ -1,7 +1,10 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import express from "express";
 import { getRouter } from "stremio-addon-sdk";
 import { parseSubtitle } from "../src/subtitles/parse";
@@ -31,6 +34,7 @@ const AI_MADE_POLISH = 1100;
 const CZECH_FOR_OPENAI = 1200;
 const CZECH_WITHOUT_CREDIT = 1300;
 const CZECH_FOR_BAD_OPENAI_KEY = 1400;
+const CZECH_WITH_NAMES = 1500;
 const SHIFT_MS = 7_500;
 const LINE_COUNT = 400;
 /** The default GEMINI_PARALLEL: the lines are spread over that many requests. */
@@ -73,6 +77,7 @@ const FILES: Record<number, Cue[]> = {
   [CZECH_FOR_OPENAI]: shifted((i) => `Otevreny ${i}`),
   [CZECH_WITHOUT_CREDIT]: shifted((i) => `Kredit ${i}`),
   [CZECH_FOR_BAD_OPENAI_KEY]: shifted((i) => `Spatny ${i}`),
+  [CZECH_WITH_NAMES]: shifted((i) => `Hrad Sede lebky ${i}`),
 };
 
 interface Item {
@@ -89,6 +94,10 @@ let searches: string[] = [];
 let geminiCalls = 0;
 let openAiCalls = 0;
 let openAiHasCredit = true;
+/** The titles OpenAI was asked to look up Polish names for. */
+let nameLookups: string[] = [];
+/** The instructions that came with each request to translate. */
+let instructions = new Set<string>();
 /** Every line Gemini was asked to translate, by its number. */
 let askedLines = new Map<number, { text: string; max: number }>();
 let geminiProblem: { status: number; times: number; details?: unknown[] } | null = null;
@@ -179,6 +188,22 @@ async function answerAsOpenAi(req: http.IncomingMessage, res: http.ServerRespons
 
   const request = JSON.parse(await readBody(req));
   assert.equal(request.store, false, "the text must not be kept by OpenAI");
+
+  if (request.tools) {
+    assert.equal(request.tools[0].type, "web_search");
+    nameLookups.push(request.input);
+    const names = [{ original: "Castle Grayskull", polish: "zamek Posępnego Czerepu" }];
+    sendJson(res, {
+      status: "completed",
+      output: [
+        { type: "web_search_call" },
+        { type: "message", content: [{ type: "output_text", text: JSON.stringify({ names }) }] },
+      ],
+    });
+    return;
+  }
+
+  instructions.add(request.instructions);
   const prompt = JSON.parse(request.input) as { translate: { id: number; text: string }[] };
   const lines = prompt.translate.map(({ id, text }) => ({ id, text: `OA ${text}` }));
   sendJson(res, {
@@ -204,6 +229,11 @@ before(async () => {
       searches.push(languages.join(","));
       const hits = catalogue.filter((item) => languages.includes(item.language));
       sendJson(res, { data: hits.map(searchItem) });
+      return;
+    }
+    if (url.pathname === "/os/features") {
+      const attributes = { original_title: "He-Man", feature_type: "Tvshow", year: "1983" };
+      sendJson(res, { data: [{ attributes }] });
       return;
     }
     if (url.pathname === "/os/download") {
@@ -268,6 +298,8 @@ beforeEach(() => {
   delete process.env.TRANSLATE_WITH;
   openAiCalls = 0;
   openAiHasCredit = true;
+  nameLookups = [];
+  instructions = new Set();
   catalogue = WITHOUT_POLISH;
   searches = [];
   geminiCalls = 0;
@@ -446,6 +478,48 @@ test("with an OpenAI key, OpenAI translates", async () => {
   assert.equal(geminiCalls, 0);
 });
 
+test("the Polish names are looked up once and sent with every piece", async () => {
+  process.env.OPENAI_API_KEY = "openai-test-key";
+  process.env.TRANSLATIONS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "names-"));
+  const url = `${addonUrl}/_/s/${CZECH_WITH_NAMES}.cs.pl.tt85033/test`;
+  const file = path.join(process.env.TRANSLATIONS_DIR, "names", "tt85033.json");
+  try {
+    // A player often asks twice at the same time.
+    const answers = await Promise.all([fetch(`${url}.srt`), fetch(`${url}.vtt`)]);
+    assert.deepEqual(answers.map((answer) => answer.status), [200, 200]);
+    assert.deepEqual(nameLookups, ["He-Man (series, 1983)"]);
+    assert.equal(instructions.size, 1);
+    const [text] = [...instructions];
+    assert.match(text!, /belong to He-Man \(series, 1983\)/);
+    assert.match(text!, /Castle Grayskull = zamek Posępnego Czerepu/);
+
+    // A correction by hand means a new translation, with the corrected name.
+    const work = JSON.parse(fs.readFileSync(file, "utf8"));
+    work.names["Castle Grayskull"] = "Posępny Czerep";
+    fs.writeFileSync(file, JSON.stringify(work));
+    instructions.clear();
+    assert.equal((await fetch(`${url}.srt`)).status, 200);
+    assert.match([...instructions].join(), /Castle Grayskull = Posępny Czerep/);
+
+    // A typing mistake is reported. It must not cost money or the corrections.
+    fs.writeFileSync(file, '{"title": "He-Man", "names": {');
+    const callsBefore = openAiCalls;
+    const broken = await fetch(`${url}.srt`);
+    assert.equal(broken.status, 502);
+    assert.match(await broken.text(), /tt85033\.json is damaged/);
+    assert.equal(openAiCalls, callsBefore);
+    assert.equal(nameLookups.length, 1);
+  } finally {
+    fs.rmSync(process.env.TRANSLATIONS_DIR, { recursive: true, force: true });
+    process.env.TRANSLATIONS_DIR = "";
+  }
+});
+
+test("the link to a translation says which film or series it is", async () => {
+  const [slovak] = onlyTranslated(await requestSubtitles());
+  assert.match(slovak!.url, new RegExp(`/${SLOVAK}\\.sk\\.pl\\.tt${nextImdbId - 1}/`));
+});
+
 test("without OpenAI credit, the request is not repeated", async () => {
   process.env.OPENAI_API_KEY = "openai-test-key";
   openAiHasCredit = false;
@@ -486,6 +560,8 @@ test("the settings decide which service translates", () => {
 test("a translated reference survives the URL, an unknown target does not", () => {
   const ref = { fileId: 12, lang: "sk", translateTo: "pl" } as const;
   assert.deepEqual(decodeRef(encodeRef(ref)), ref);
+  assert.deepEqual(decodeRef(encodeRef({ ...ref, imdbId: 85033 })), { ...ref, imdbId: 85033 });
+  assert.deepEqual(decodeRef("12.sk.pl.nonsense"), ref);
   assert.equal(decodeRef("12.sk.de"), null);
 });
 

@@ -348,6 +348,15 @@ Translated subtitles are synced like all others.
 - **The first time takes a while.** The text is sent to the service in many pieces
   at once. If the player stops waiting, the translation goes on: pick the
   subtitle again a moment later.
+- **Official Polish names.** The model is told which film or series it is, and to use
+  the names, terms and catchphrases that Poles know, such as "Na potęgę Posępnego
+  Czerepu!" in He-Man. With OpenAI, the addon first looks these names up on the web,
+  once per film or series (about $0.03 and 10 seconds with `gpt-6.2-sol`), so that all
+  parts of the film use the same ones. With Gemini, the model relies on its memory.
+- **You can correct the names.** The list is in `translations\names`, one file per film
+  or series, named after its IMDb number, such as `tt32558705.json`. Change or add a
+  line like `"Castle Grayskull": "zamek Posępnego Czerepu"` and save. The next time you pick the
+  subtitle, it is translated again with the new list, and paid for again.
 - **You pay once per film.** Finished translations are stored in the
   `translations` folder and stay there after a restart. The next time, the film
   loads from there, also for another version of the video if the same subtitle is
@@ -417,7 +426,8 @@ header with the offset, frame rate ratio and match strength.
 - **What leaves your network:** searches and downloads to OpenSubtitles, and,
   with a TorBox key, account listings and small range reads of your own files
   to TorBox. The text of the subtitles you translate goes to OpenAI or Google,
-  without the file name or any details about you. The addon asks OpenAI not to
+  with the title of the film or series, but without the file name or any details
+  about you. OpenAI also searches the web for the Polish names in that title. The addon asks OpenAI not to
   store it. On Gemini's free tier, Google may use it to improve its products.
 
 ## How it works in depth
@@ -591,6 +601,7 @@ src/
     openai.ts           OpenAI REST client
     gemini.ts           Gemini REST client
     request.ts          What both share: retries, errors, answer checks
+    names.ts            Established Polish names of a film or series
     store.ts            Finished translations on disk
   routes/
     subtitles.ts        Serves a subtitle as uploaded, aligned or translated

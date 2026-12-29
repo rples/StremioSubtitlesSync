@@ -20,6 +20,8 @@ const USER_AGENT = process.env.OS_USER_AGENT ?? "stremio-subtitle-sync v1.0.0";
 
 /** Search results are unmetered, but caching keeps the rate limit happy. */
 const searchCache = new TtlCache<OsSubtitle[]>(30 * 60_000, 500);
+/** Titles do not change. */
+const titleCache = new TtlCache<string>(7 * 24 * 60 * 60_000, 500);
 /** Downloads cost quota, so hold on to them hard. */
 const fileCache = new TtlCache<string>(12 * 60 * 60_000, 300);
 /** JWTs last about a day; refresh well before that. */
@@ -165,6 +167,23 @@ export class OpenSubtitlesClient {
   }
 
   /**
+   * The title of a film or series, such as "Game of Thrones (series, 2011)".
+   * Undefined when OpenSubtitles does not know the IMDb id.
+   */
+  async title(imdbId: number): Promise<string | undefined> {
+    const title = await titleCache.wrap(String(imdbId), async () => {
+      const response = await this.request(`${API}/features?imdb_id=${imdbId}`, {
+        method: "GET",
+        headers: this.headers(),
+      });
+      const body: unknown = await response.json();
+      const first = isRecord(body) && Array.isArray(body["data"]) ? body["data"][0] : undefined;
+      return isRecord(first) ? describeTitle(first["attributes"]) : "";
+    });
+    return title || undefined;
+  }
+
+  /**
    * Fetches one subtitle file as text. Spends one unit of download quota the
    * first time; later calls for the same file come from cache.
    */
@@ -235,6 +254,15 @@ export function decodeSubtitle(bytes: Buffer, language: string): string {
       return new TextDecoder("windows-1252").decode(bytes);
     }
   }
+}
+
+function describeTitle(attributes: unknown): string {
+  if (!isRecord(attributes)) return "";
+  const title = String(attributes["original_title"] || attributes["title"] || "").trim();
+  if (title === "") return "";
+  const kind = attributes["feature_type"] === "Movie" ? "film" : "series";
+  const year = num(attributes["year"]);
+  return `${title.slice(0, 200)} (${year > 0 ? `${kind}, ${year}` : kind})`;
 }
 
 function flattenItem(item: unknown): OsSubtitle[] {

@@ -14,24 +14,30 @@ export interface FileRef {
   lang: string;
   /** Set when the text has to be translated before it is served. */
   translateTo?: "pl";
+  /** The film or series, so the translation can use its established Polish names. */
+  imdbId?: number;
 }
 
-/** "123.sk" for a file as it is, "123.sk.pl" for one translated into Polish. */
+/** "123.sk" for a file as it is, "123.sk.pl.tt456" for one translated into Polish. */
 export function encodeRef(ref: FileRef): string {
   const file = `${ref.fileId}.${ref.lang}`;
-  return ref.translateTo ? `${file}.${ref.translateTo}` : file;
+  if (!ref.translateTo) return file;
+  const translated = `${file}.${ref.translateTo}`;
+  return ref.imdbId ? `${translated}.tt${ref.imdbId}` : translated;
 }
 
 export function decodeRef(token: string | undefined): FileRef | null {
   if (!token) return null;
-  const [idPart, langPart = "en", translateTo] = token.split(".");
+  const [idPart, langPart = "en", translateTo, imdbPart] = token.split(".");
   const fileId = Number(idPart);
   if (!Number.isInteger(fileId) || fileId <= 0) return null;
   const lang = langPart.toLowerCase().replace(/[^a-z-]/g, "") || "en";
 
   if (translateTo === undefined) return { fileId, lang };
   if (translateTo !== "pl") return null;
-  return { fileId, lang, translateTo };
+
+  const imdbId = Number(/^tt(\d{1,10})$/.exec(imdbPart ?? "")?.[1] ?? 0);
+  return imdbId > 0 ? { fileId, lang, translateTo, imdbId } : { fileId, lang, translateTo };
 }
 
 /** A readable, safe last path segment. Players show it, so keep it tidy. */

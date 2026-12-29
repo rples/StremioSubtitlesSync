@@ -49,27 +49,53 @@ export async function askOpenAi(
   prompt: string,
   translator: Translator,
 ): Promise<NumberedLine[]> {
+  const answer = await askOpenAiForJson(translator, {
+    instructions,
+    input: prompt,
+    schema: ANSWER_SCHEMA,
+  });
+  return numberedLines((answer as { lines?: unknown } | null)?.lines);
+}
+
+interface Question {
+  instructions: string;
+  input: string;
+  /** The shape of the answer, as a JSON schema. */
+  schema: unknown;
+  /** Lets the model search the web, at most this many times. */
+  maxSearches?: number;
+}
+
+export async function askOpenAiForJson(
+  translator: Translator,
+  question: Question,
+): Promise<unknown> {
+  const webSearch = {
+    tools: [{ type: "web_search", search_context_size: "low" }],
+    max_tool_calls: question.maxSearches,
+  };
+
   const answer = await requestJson({
     service: "OpenAI",
     url: `${API}/responses`,
     headers: { Authorization: `Bearer ${translator.apiKey}` },
     body: {
       model: translator.model,
-      instructions,
-      input: prompt,
+      instructions: question.instructions,
+      input: question.input,
+      ...(question.maxSearches ? webSearch : {}),
       // Otherwise OpenAI keeps the text for 30 days.
       store: false,
       // More thinking was slower and dearer in tests, and got no more genders right.
       reasoning: { effort: "low" },
       text: {
-        format: { type: "json_schema", name: "translation", strict: true, schema: ANSWER_SCHEMA },
+        format: { type: "json_schema", name: "answer", strict: true, schema: question.schema },
       },
     },
     readRefusal,
   });
 
-  const parsed = parseJson(answerText(answer)) as { lines?: unknown } | null;
-  return numberedLines(parsed?.lines);
+  return parseJson(answerText(answer));
 }
 
 async function readRefusal(response: Response): Promise<Refusal> {

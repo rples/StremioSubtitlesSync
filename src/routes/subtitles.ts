@@ -14,6 +14,7 @@ import type { Cue } from "../subtitles/types";
 import { decodeHint, decodeRef, encodeRef, type FileRef } from "../urls";
 import { RateLimitedError } from "../embedded/ffprobe";
 import { embeddedReference } from "../embedded/reference";
+import { workFor } from "../translate/names";
 import { TranslationError } from "../translate/request";
 import { translateToPolish } from "../translate/translate";
 
@@ -88,6 +89,7 @@ function statusOf(error: unknown): number {
 
 /** Translates the text when the URL asks for it. The timing stays the same. */
 async function translateIfAsked(
+  req: Request,
   cues: Cue[],
   file: FileRef,
   config: ResolvedConfig,
@@ -96,7 +98,12 @@ async function translateIfAsked(
   if (!config.translator) {
     throw new TranslationError("No API key for a translation service", 400);
   }
-  return translateToPolish(cues, file.lang, config.translator);
+
+  const { imdbId } = file;
+  const work = imdbId
+    ? await workFor(imdbId, () => clientFor(req).title(imdbId), config.translator)
+    : undefined;
+  return translateToPolish(cues, file.lang, config.translator, work);
 }
 
 export function subtitleRoutes(): Router {
@@ -114,7 +121,7 @@ export function subtitleRoutes(): Router {
     try {
       const config = configFor(req);
       const cues = parseSubtitle(await clientFor(req).fetchFile(file.fileId, file.lang));
-      send(res, ext, render(await translateIfAsked(cues, file, config), ext, config));
+      send(res, ext, render(await translateIfAsked(req, cues, file, config), ext, config));
     } catch (error) {
       fail(res, error, `serving file ${file.fileId}`);
     }
@@ -149,7 +156,7 @@ export function subtitleRoutes(): Router {
 
     let target: Cue[];
     try {
-      target = await translateIfAsked(await fetchCues(req, file), file, config);
+      target = await translateIfAsked(req, await fetchCues(req, file), file, config);
     } catch (error) {
       fail(res, error, `serving file ${file.fileId}`);
       return;
@@ -236,7 +243,7 @@ export function subtitleRoutes(): Router {
 
       // Only now, so that a subtitle that cannot be aligned costs no translation.
       const aligned = applyAlignment(target, result);
-      const body = render(await translateIfAsked(aligned, file, config), ext, config);
+      const body = render(await translateIfAsked(req, aligned, file, config), ext, config);
       res.setHeader(
         "X-Subtitle-Sync",
         `embedded offset=${result.offsetMs}ms ratio=${result.ratio.toFixed(5)} ` +
