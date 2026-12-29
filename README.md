@@ -315,7 +315,7 @@ With `OPENAI_API_KEY` or `GEMINI_API_KEY` set and `pl` in `LANGUAGES`, a video t
 subtitles on OpenSubtitles gets translated ones, listed under "Polski".
 AI-made Polish subtitles do not count, because they often get the gender wrong.
 They stay in the list, before the translated ones.
-Each title names the source, for example `[SC] From Slovak: Movie.2024-GROUP`.
+Each title names the source, for example `[SC] Translated From Slovak: Movie.2024-GROUP`.
 Translated subtitles are synced like all others.
 
 Stremio on Android TV does not show these titles, only the name of the addon. There,

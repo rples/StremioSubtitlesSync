@@ -336,8 +336,8 @@ test("without Polish subtitles, translated ones are listed as Polish", async () 
   assert.deepEqual(
     translated.map((s) => [s.id, s.lang, s.label]),
     [
-      [`translated-synced-${SLOVAK}`, "pol", "[SC] From Slovak: Test.Movie.2024-GROUP"],
-      [`translated-synced-${CZECH}`, "pol", "[SC] From Czech: Test.Movie.2024-GROUP"],
+      [`translated-synced-${SLOVAK}`, "pol", "[SC] Translated From Slovak: Test.Movie.2024-GROUP"],
+      [`translated-synced-${CZECH}`, "pol", "[SC] Translated From Czech: Test.Movie.2024-GROUP"],
     ],
   );
   assert.ok(subtitles.some((s) => s.lang === "eng"), "English is still offered");
@@ -369,8 +369,8 @@ test("AI-made Polish subtitles are marked and do not stop the translation", asyn
     subtitles.filter((s) => s.lang === "pol").map((s) => s.label),
     [
       "[SC] AI-made: Test.Movie.2024-GROUP",
-      "[SC] From Slovak: Test.Movie.2024-GROUP",
-      "[SC] From Czech: Test.Movie.2024-GROUP",
+      "[SC] Translated From Slovak: Test.Movie.2024-GROUP",
+      "[SC] Translated From Czech: Test.Movie.2024-GROUP",
     ],
   );
 });

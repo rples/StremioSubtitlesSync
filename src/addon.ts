@@ -102,7 +102,7 @@ function translatedLabel(verbose: boolean): string {
  */
 function subtitleTitle(subtitle: OsSubtitle, translated: boolean): string {
   const name = subtitle.release || subtitle.fileName || `OpenSubtitles ${subtitle.fileId}`;
-  if (translated) return `${TITLE_PREFIX} From ${languageName(subtitle.language)}: ${name}`;
+  if (translated) return `${TITLE_PREFIX} Translated From ${languageName(subtitle.language)}: ${name}`;
   if (isMachineMade(subtitle)) return `${TITLE_PREFIX} AI-made: ${name}`;
   return `${TITLE_PREFIX} ${name}`;
 }
