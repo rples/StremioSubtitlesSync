@@ -274,13 +274,14 @@ before(async () => {
   delete process.env.OPENAI_PARALLEL;
   delete process.env.TRANSLATE_FROM;
 
-  const { addonInterface } = await import("../src/addon.js");
+  const { addonInterface, translatedInterface } = await import("../src/addon.js");
   const { runWithRequest } = await import("../src/context.js");
   const { subtitleRoutes } = await import("../src/routes/subtitles.js");
 
   const app = express();
   app.use((req, _res, next) => runWithRequest(req, next));
   app.use(subtitleRoutes());
+  app.use("/translated", getRouter(translatedInterface));
   app.use(getRouter(addonInterface));
   addon = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => addon.on("listening", resolve));
@@ -317,20 +318,20 @@ interface SubtitleEntry {
 let nextImdbId = 1_000_000;
 
 /** A new video every time, so no test sees another one's cached search. */
-async function requestSubtitles(): Promise<SubtitleEntry[]> {
+async function requestSubtitles(addonPath = "", imdbId = nextImdbId++): Promise<SubtitleEntry[]> {
   const extra = "videoHash=8e245d9679d31e12&videoSize=1632335363&filename=Test.Movie.2024-GROUP.mkv";
-  const response = await fetch(`${addonUrl}/subtitles/movie/tt${nextImdbId++}/${extra}.json`);
+  const response = await fetch(`${addonUrl}${addonPath}/subtitles/movie/tt${imdbId}/${extra}.json`);
   assert.equal(response.status, 200);
   return ((await response.json()) as { subtitles: SubtitleEntry[] }).subtitles;
 }
 
-function onlyTranslated(subtitles: SubtitleEntry[]): SubtitleEntry[] {
-  return subtitles.filter((s) => s.id.startsWith("translated-"));
+/** What the second addon lists. */
+function requestTranslated(imdbId?: number): Promise<SubtitleEntry[]> {
+  return requestSubtitles("/translated", imdbId);
 }
 
-test("without Polish subtitles, translated ones are listed as Polish", async () => {
-  const subtitles = await requestSubtitles();
-  const translated = onlyTranslated(subtitles);
+test("without Polish subtitles, the second addon lists translated ones", async () => {
+  const translated = await requestTranslated();
 
   // Slovak before Czech, and no machine-made source.
   assert.deepEqual(
@@ -340,7 +341,6 @@ test("without Polish subtitles, translated ones are listed as Polish", async () 
       [`translated-synced-${CZECH}`, "pol", "[SC] Translated From Czech: Test.Movie.2024-GROUP"],
     ],
   );
-  assert.ok(subtitles.some((s) => s.lang === "eng"), "English is still offered");
   assert.equal(geminiCalls, 0, "nothing is translated before the user picks it");
 });
 
@@ -355,30 +355,50 @@ test("the player does not keep a list for long", async () => {
 
 test("with Polish subtitles, nothing is translated or searched for", async () => {
   catalogue = [...WITHOUT_POLISH, { fileId: POLISH, language: "pl" }];
-  assert.deepEqual(onlyTranslated(await requestSubtitles()), []);
+  assert.deepEqual(await requestTranslated(), []);
   assert.deepEqual(searches, ["en,pl"]);
 });
 
-test("AI-made Polish subtitles are marked and do not stop the translation", async () => {
+test("each addon lists only its own Polish subtitles", async () => {
   catalogue = [...WITHOUT_POLISH, { fileId: AI_MADE_POLISH, language: "pl", ai: true }];
-  const subtitles = await requestSubtitles();
+  const video = nextImdbId++;
+  // Stremio asks both addons at the same time.
+  const [original, translated] = await Promise.all([
+    requestSubtitles("", video),
+    requestTranslated(video),
+  ]);
 
-  // The AI-made one first: a player may take the first Polish one by itself,
-  // and a translated one would cost money.
   assert.deepEqual(
-    subtitles.filter((s) => s.lang === "pol").map((s) => s.label),
+    original.map((s) => [s.lang, s.label]),
     [
-      "[SC] AI-made: Test.Movie.2024-GROUP",
+      ["pol", "[SC] AI-made: Test.Movie.2024-GROUP"],
+      ["eng", "[SC] Test.Movie.2024-GROUP"],
+    ],
+  );
+  assert.deepEqual(
+    translated.map((s) => s.label),
+    [
       "[SC] Translated From Slovak: Test.Movie.2024-GROUP",
       "[SC] Translated From Czech: Test.Movie.2024-GROUP",
     ],
   );
+  assert.equal(searches.filter((s) => s === "en,pl").length, 1, "they share one search");
+});
+
+test("the two addons have different ids and names", async () => {
+  const manifestAt = async (path: string): Promise<{ id: string; name: string }> =>
+    (await fetch(`${addonUrl}${path}/manifest.json`)).json() as Promise<{ id: string; name: string }>;
+  const [main, translated] = await Promise.all([manifestAt(""), manifestAt("/translated")]);
+  assert.equal(main.name, "Subtitle Sync");
+  // Android TV shows only this name, so it has to say what the subtitles are.
+  assert.equal(translated.name, "[SC] Translated");
+  assert.notEqual(main.id, translated.id);
 });
 
 test("with verbose labels, translated ones get an entry of their own", async () => {
   process.env.LABELS = "verbose";
   try {
-    const translated = onlyTranslated(await requestSubtitles());
+    const translated = await requestTranslated();
     assert.deepEqual(translated.map((s) => s.lang), ["Polish - translated", "Polish - translated"]);
   } finally {
     delete process.env.LABELS;
@@ -387,12 +407,12 @@ test("with verbose labels, translated ones get an entry of their own", async () 
 
 test("without a key, nothing is translated", async () => {
   delete process.env.GEMINI_API_KEY;
-  assert.deepEqual(onlyTranslated(await requestSubtitles()), []);
+  assert.deepEqual(await requestTranslated(), []);
   assert.deepEqual(searches, ["en,pl"]);
 });
 
 test("a picked translation is in Polish, in order and in sync", async () => {
-  const [slovak] = onlyTranslated(await requestSubtitles());
+  const [slovak] = await requestTranslated();
   const response = await fetch(slovak!.url);
   assert.equal(response.status, 200);
 
@@ -528,7 +548,7 @@ test("the Polish names are looked up once and sent with every piece", async () =
 });
 
 test("the link to a translation says which film or series it is", async () => {
-  const [slovak] = onlyTranslated(await requestSubtitles());
+  const [slovak] = await requestTranslated();
   assert.match(slovak!.url, new RegExp(`/${SLOVAK}\\.sk\\.pl\\.tt${nextImdbId - 1}/`));
 });
 

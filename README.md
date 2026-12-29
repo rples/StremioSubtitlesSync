@@ -137,6 +137,19 @@ Each device can reach only one of them, so nothing is listed twice.
 
 You only watch on this PC? Then the first install is enough.
 
+**Translations are a second addon**, named "[SC] Translated". If you use the
+[translation into Polish](#translation-into-polish), install it the same way, next to
+the first one. It has the same addresses with `/translated` in them:
+
+| Install | Address |
+|---|---|
+| **PC** | `http://127.0.0.1:7000/translated/manifest.json` |
+| **TV** | `http://<PC address>:7000/translated/manifest.json` |
+
+It is served by the same program, so there is nothing else to start. It is separate
+because Stremio on Android TV shows only the addon's name in the subtitle menu. In one
+addon, you could not tell the translated subtitles from the others there.
+
 ### On the PC that runs the addon
 
 1. Open <http://127.0.0.1:7000/configure>.
@@ -191,7 +204,8 @@ need it once:
 2. In that window, **log in first**, with the Stremio account your TV uses.
    Without a login the addon is not saved to your account.
 3. Open **Addons** and add `http://192.168.1.16:7000/manifest.json`, again with
-   your PC's address.
+   your PC's address. For translations, also add
+   `http://192.168.1.16:7000/translated/manifest.json`.
 4. Remove old installs of this addon that have an address the PC no longer uses.
    Keep the one with `127.0.0.1`.
 5. Close the window and delete its folder, which holds your Stremio login:
@@ -269,7 +283,7 @@ Nothing is downloaded.
 |---|---|
 | Start | Automatic, shortly after boot, once the network is up |
 | Account | `NT SERVICE\SubtitleSync`, a virtual account with no password |
-| Rights | Read access to the project folder, write access only to `logs\` |
+| Rights | Read access to the project folder, write access only to `logs\` and `translations\` |
 | On a crash | The wrapper starts Node.js again, waiting longer after each crash in a row |
 | On stop | Node.js and any ffprobe it started are ended together with the service |
 | Logs | `logs\subtitle-sync.log` for the addon, `logs\service.log` for the wrapper |
@@ -312,15 +326,16 @@ as translated by a machine or AI rank lower, and their title says `AI-made`.
 ### Translation into Polish
 
 With `OPENAI_API_KEY` or `GEMINI_API_KEY` set and `pl` in `LANGUAGES`, a video that has no Polish
-subtitles on OpenSubtitles gets translated ones, listed under "Polski".
+subtitles on OpenSubtitles gets translated ones, listed under "Polski". They come from
+the second addon, "[SC] Translated", which you
+[install next to the first one](#installing-the-addon-in-stremio).
 AI-made Polish subtitles do not count, because they often get the gender wrong.
-They stay in the list, before the translated ones.
+The first addon still lists them.
 Each title names the source, for example `[SC] Translated From Slovak: Movie.2024-GROUP`.
 Translated subtitles are synced like all others.
 
 Stremio on Android TV does not show these titles, only the name of the addon. There,
-count the lines: first the AI-made subtitles, if there are any, then the translated
-ones, best first.
+take the first "[SC] Translated": the best one comes first.
 
 - **Only from languages that show gender.** Slovak "bola som" says that a woman
   speaks, and so does Polish "byłam". English "I was" does not, so a translation
@@ -410,7 +425,7 @@ header with the offset, frame rate ratio and match strength.
 | `ffprobe could not read the media: spawn ... ENOENT` | The addon cannot start ffprobe. Install FFmpeg, or set `FFPROBE_PATH` to the full path of `ffprobe.exe`. The Windows service runs as its own account, so it also needs read access to that folder: `icacls "<ffmpeg folder>" /grant "NT SERVICE\SubtitleSync:(OI)(CI)RX"`. |
 | `Failed to load external subtitles` | The log shows why. `429 Too Many Requests` means TorBox refused reads while you stream from it: try again a minute later, or set `EMBEDDED_CONCURRENCY=1`. `client closed the connection` means the first sync took longer than the player waits (about 10 seconds), which happens when a file has no usable index. Pick the subtitle again once the log shows the reference was read. |
 | `No confident alignment` in the log | The reference and the subtitle do not match well enough, or the reference is too thin. The subtitle is refused on purpose rather than shifted to a wrong place. Try another subtitle. |
-| No translated subtitles under "Polski" | The player can show a list from up to 5 minutes ago, or from up to 6 hours ago if it was fetched with an addon older than December 29, 2026. Pick another version of the video, or clear the cache of the Stremio app. Otherwise: they only appear when OpenSubtitles has no Polish subtitles made by a person, `OPENAI_API_KEY` or `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
+| No translated subtitles under "Polski" | They need the second addon, "[SC] Translated". See [Installing the addon in Stremio](#installing-the-addon-in-stremio). Also, the player can show a list from up to 5 minutes ago, or from up to 6 hours ago if it was fetched with an addon older than December 29, 2026. Pick another version of the video, or clear the cache of the Stremio app. Otherwise: they only appear when OpenSubtitles has no Polish subtitles made by a person, `OPENAI_API_KEY` or `GEMINI_API_KEY` is set, `pl` is in `LANGUAGES`, and a subtitle in one of the source languages can be synced. |
 | `Gemini returned 429` | A Gemini quota is used up, and the log says which one. The free tier allows few requests per minute (5 for the bigger models), so the addon waits as long as Gemini asks and tries again. If that is not enough, pick the subtitle again later: finished pieces are not sent twice. |
 | `OpenAI returned 429` with `credit_balance_exhausted` or `insufficient_quota` | The OpenAI account has no credit left. Add some in the [billing settings](https://platform.openai.com/settings/organization/billing). |
 | `Gemini returned 402` | The prepaid credits of the key's project are used up. Add credits in [AI Studio](https://aistudio.google.com/projects). |

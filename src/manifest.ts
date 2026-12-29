@@ -7,6 +7,9 @@ import type { Manifest } from "stremio-addon-sdk";
  */
 const asRequired = (value: boolean): string => value as unknown as string;
 
+/** Where the second addon lives, so its address is /translated/manifest.json. */
+export const TRANSLATED_PATH = "/translated";
+
 export const manifest: Manifest = {
   id: "org.subtitlesync.reference",
   version: "1.0.0",
@@ -100,4 +103,20 @@ export const manifest: Manifest = {
       default: process.env.LABELS === "verbose" ? "verbose" : "iso",
     },
   ],
+};
+
+/**
+ * The second addon, only for subtitles translated into Polish.
+ *
+ * Stremio on Android TV shows neither the title of a subtitle nor a language
+ * name of our own, only the name of the addon. So a different name takes a
+ * different addon.
+ */
+export const translatedManifest: Manifest = {
+  ...manifest,
+  id: "org.subtitlesync.translated",
+  name: "[SC] Translated",
+  description:
+    "Subtitles translated into Polish from related languages, for videos without " +
+    "Polish subtitles made by a person. Install it next to Subtitle Sync.",
 };

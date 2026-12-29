@@ -33,7 +33,7 @@ const INSTALL_BY_URL = `
   var form = document.getElementById('mainForm');
 
   function build() {
-    var url = window.location.origin + '/';
+    var url = window.location.origin + 'ADDON_PATH/';
     if (form) {
       var config = {};
       new FormData(form).forEach(function (value, key) {
@@ -69,6 +69,9 @@ const INSTALL_BY_URL = `
 </script>
 `;
 
-export function landingPage(manifest: Manifest): string {
-  return landingTemplate(manifest).replace("</body>", INSTALL_BY_URL + "</body>");
+/** The path is where the addon lives on the server: empty, or such as "/translated". */
+export function landingPage(manifest: Manifest, path: string): string {
+  return landingTemplate(manifest)
+    .replaceAll("window.location.host + '/", `window.location.host + '${path}/`)
+    .replace("</body>", INSTALL_BY_URL.replace("ADDON_PATH", path) + "</body>");
 }

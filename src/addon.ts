@@ -1,10 +1,15 @@
-import { addonBuilder, type Subtitle } from "stremio-addon-sdk";
+import {
+  addonBuilder,
+  type AddonInterface,
+  type Manifest,
+  type Subtitle,
+} from "stremio-addon-sdk";
 import { baseUrl } from "./context";
 import { encodeConfig, resolveConfig, type RawUserConfig, type ResolvedConfig } from "./config";
 import { probeEmbedded } from "./embedded/reference";
 import { iso639_2, languageName } from "./lang";
 import { log } from "./log";
-import { manifest } from "./manifest";
+import { manifest, translatedManifest } from "./manifest";
 import { OpenSubtitlesClient } from "./opensubtitles/client";
 import type { OsSubtitle, SearchQuery } from "./opensubtitles/types";
 import {
@@ -114,7 +119,10 @@ function subtitleTitle(subtitle: OsSubtitle, translated: boolean): string {
  */
 const LIST_MAX_AGE_SECONDS = 5 * 60;
 
-export async function getSubtitles(args: SubtitlesArgs): Promise<{
+/** One addon lists the subtitles as they are, the other one only translated ones. */
+type Offer = "original" | "translated";
+
+export async function getSubtitles(args: SubtitlesArgs, offer: Offer): Promise<{
   subtitles: LabelledSubtitle[];
   cacheMaxAge?: number;
   staleError?: number;
@@ -161,8 +169,11 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
   };
   const found = await client.search(query);
 
-  const translate = needsTranslation(found, config);
-  const all = translate ? await addTranslationSources(client, query, found, config) : found;
+  const translated = offer === "translated";
+  if (translated && !needsTranslation(found, config)) {
+    return { subtitles: [], cacheMaxAge: LIST_MAX_AGE_SECONDS };
+  }
+  const all = translated ? await addTranslationSources(client, query, found, config) : found;
 
   if (all.length === 0) {
     return { subtitles: [], cacheMaxAge: 1800 };
@@ -194,23 +205,12 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
   const slug = slugify(filename ?? args.id);
   const ext = config.format;
 
-  const groups = config.languages.map((language) => ({
-    language,
-    translated: false,
-    candidates: candidatesIn(language, all),
-  }));
-  if (translate) {
-    // Last, so a player that takes the first Polish entry by itself takes one
-    // that costs nothing, if there is any.
-    groups.push({
-      language: "pl",
-      translated: true,
-      candidates: rankTranslationSources(all, config.translateFrom, filename),
-    });
-  }
+  const groups = translated
+    ? [{ language: "pl", candidates: rankTranslationSources(all, config.translateFrom, filename) }]
+    : config.languages.map((language) => ({ language, candidates: candidatesIn(language, all) }));
 
   const subtitles: LabelledSubtitle[] = [];
-  for (const { language, translated, candidates } of groups) {
+  for (const { language, candidates } of groups) {
     let offered = 0;
     for (const subtitle of candidates) {
       if (offered >= config.maxPerLang) break;
@@ -244,7 +244,7 @@ export async function getSubtitles(args: SubtitlesArgs): Promise<{
     }
   }
 
-  log.info(`${args.id}: offering ${subtitles.length} subtitles`);
+  log.info(`${args.id}: offering ${subtitles.length} ${offer} subtitles`);
   if (subtitles.length === 0) return { subtitles, cacheMaxAge: LIST_MAX_AGE_SECONDS };
 
   // While the addon does not answer, an old list is better than none.
@@ -391,10 +391,14 @@ async function hasEmbeddedReference(
   }
 }
 
-const builder = new addonBuilder(manifest);
+function buildAddon(addonManifest: Manifest, offer: Offer): AddonInterface {
+  const builder = new addonBuilder(addonManifest);
+  const handler = (args: SubtitlesArgs) => getSubtitles(args, offer);
+  builder.defineSubtitlesHandler(
+    handler as unknown as Parameters<typeof builder.defineSubtitlesHandler>[0],
+  );
+  return builder.getInterface();
+}
 
-builder.defineSubtitlesHandler(
-  getSubtitles as unknown as Parameters<typeof builder.defineSubtitlesHandler>[0],
-);
-
-export const addonInterface = builder.getInterface();
+export const addonInterface = buildAddon(manifest, "original");
+export const translatedInterface = buildAddon(translatedManifest, "translated");

@@ -34,6 +34,18 @@ export const log = {
   error: (m: string, e?: unknown) => emit("error", m, e),
 };
 
+/**
+ * Hides the config in the path of a request. In an installed addon it is the
+ * first segment, or the second one after /translated, and it can hold API keys.
+ * The SDK installs it as plain JSON; subtitle file URLs carry it as base64.
+ */
+export function hideConfig(path: string): string {
+  return path.replace(
+    /^(\/translated)?\/(?:[A-Za-z0-9_-]{20,}|[^/]*(?:%7B|\{)[^/]*)(?=\/)/i,
+    "$1/<config>",
+  );
+}
+
 /** Keeps API keys and passwords out of the log when a URL or config is printed. */
 export function redact(value: string): string {
   return value.replace(/([?&](?:api_?key|token|password)=)[^&]+/gi, "$1***");

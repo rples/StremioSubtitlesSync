@@ -1,9 +1,10 @@
 import express from "express";
-import { getRouter } from "stremio-addon-sdk";
-import { addonInterface } from "./addon";
+import { getRouter, type AddonInterface } from "stremio-addon-sdk";
+import { addonInterface, translatedInterface } from "./addon";
 import { landingPage } from "./landing";
 import { runWithRequest } from "./context";
-import { log, logToFile } from "./log";
+import { hideConfig, log, logToFile } from "./log";
+import { TRANSLATED_PATH } from "./manifest";
 import { subtitleRoutes } from "./routes/subtitles";
 
 const port = Number(process.env.PORT ?? 7000);
@@ -33,9 +34,7 @@ app.use((req, res, next) => {
 // failed, never arrived, or was given up on, so the log has to tell them apart.
 app.use((req, res, next) => {
   const started = Date.now();
-  // An installed addon's first path segment is its config, API keys included.
-  // The SDK installs it as plain JSON; subtitle file URLs carry it as base64.
-  const path = req.path.replace(/^\/(?:[A-Za-z0-9_-]{20,}|[^/]*(?:%7B|\{)[^/]*)(?=\/)/i, "/<config>");
+  const path = hideConfig(req.path);
   let finished = false;
   res.on("finish", () => {
     finished = true;
@@ -64,25 +63,34 @@ app.get("/health", (_req, res) => {
 // getRouter serves the manifest and the resource endpoints, but not the
 // install page. serveHTTP adds that, and this app does not use serveHTTP, so
 // the same template is mounted here.
-const page = landingPage(addonInterface.manifest);
-const servePage = (_req: express.Request, res: express.Response): void => {
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(page);
-};
-app.get("/", servePage);
-app.get("/configure", servePage);
-// An already-configured install links back to /<config>/configure.
-app.get("/:config/configure", servePage);
+function addonRoutes(addon: AddonInterface, path: string): express.Router {
+  const page = landingPage(addon.manifest, path);
+  const servePage = (_req: express.Request, res: express.Response): void => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.send(page);
+  };
 
-// Our own file routes come first; the SDK router owns everything else.
+  const router = express.Router();
+  router.get("/", servePage);
+  router.get("/configure", servePage);
+  // An already-configured install links back to /<config>/configure.
+  router.get("/:config/configure", servePage);
+  router.use(getRouter(addon));
+  return router;
+}
+
+// Our own file routes come first. The second addon comes before the main one,
+// which would take "translated" for a config.
 app.use(subtitleRoutes());
-app.use(getRouter(addonInterface));
+app.use(TRANSLATED_PATH, addonRoutes(translatedInterface, TRANSLATED_PATH));
+app.use(addonRoutes(addonInterface, ""));
 
 app.listen(port, () => {
   const base = process.env.BASE_URL?.replace(/\/+$/, "") ?? `http://127.0.0.1:${port}`;
   log.info(`Subtitle Sync listening on port ${port}`);
   log.info(`Manifest:  ${base}/manifest.json`);
   log.info(`Configure: ${base}/configure`);
+  log.info(`Translated subtitles: ${base}${TRANSLATED_PATH}/manifest.json`);
   if (!process.env.OS_API_KEY) {
     log.warn("OS_API_KEY is not set. Users must supply their own key via /configure.");
   }
