@@ -237,6 +237,7 @@ before(async () => {
   process.env.LANGUAGES = "pl,en";
   process.env.ANCHOR_LANGUAGES = "en";
   process.env.READING_SPEED = "0";
+  process.env.TRANSLATIONS_DIR = "";
   delete process.env.BASE_URL;
   delete process.env.LABELS;
   delete process.env.GEMINI_PARALLEL;

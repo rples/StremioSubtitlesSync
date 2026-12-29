@@ -11,6 +11,7 @@ import {
   type NumberedLine,
   type Translator,
 } from "./request";
+import { loadTexts, saveTexts } from "./store";
 
 /**
  * Translates subtitles into Polish.
@@ -121,16 +122,53 @@ function cachedPiece(
   sourceLanguage: string,
   translator: Translator,
 ): Promise<Piece> {
-  const prompt = buildPrompt(lines, start, end);
-  const key = createHash("sha256")
-    .update(`${translator.model}\0${sourceLanguage}\0${prompt}`)
-    .digest("hex");
-
+  const key = pieceKey(lines, start, end, sourceLanguage, translator);
   return pieceCache.wrap(
     key,
-    () => translatePiece(lines, start, end, sourceLanguage, translator),
+    () => storedPiece(key, lines, start, end, sourceLanguage, translator),
     (piece) => (piece.untranslated > 0 ? INCOMPLETE_CACHE_MS : CACHE_MS),
   );
+}
+
+/** Takes the piece from the disk, or translates it and puts it there. */
+async function storedPiece(
+  key: string,
+  lines: SourceLine[],
+  start: number,
+  end: number,
+  sourceLanguage: string,
+  translator: Translator,
+): Promise<Piece> {
+  const stored = await loadTexts(key, end - start);
+  if (stored) return { texts: stored, untranslated: 0 };
+
+  const piece = await translatePiece(lines, start, end, sourceLanguage, translator);
+  if (piece.untranslated === 0) await saveTexts(key, piece.texts);
+  return piece;
+}
+
+/**
+ * Another model or other instructions mean a new translation. The reading time
+ * of the lines does not: it differs a little from one video file to the next,
+ * and that is not worth paying for the same text again.
+ */
+function pieceKey(
+  lines: SourceLine[],
+  start: number,
+  end: number,
+  sourceLanguage: string,
+  translator: Translator,
+): string {
+  const parts = [
+    translator.model,
+    instructionsFor(sourceLanguage),
+    ...contextBefore(lines, start),
+    "translate:",
+    ...textsOf(lines.slice(start, end)),
+    "after:",
+    ...contextAfter(lines, end),
+  ];
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
 async function translatePiece(
@@ -253,11 +291,19 @@ function instructionsFor(sourceLanguage: string): string {
   ].join("\n");
 }
 
+function contextBefore(lines: SourceLine[], start: number): string[] {
+  return textsOf(lines.slice(Math.max(0, start - CONTEXT_LINES_BEFORE), start));
+}
+
+function contextAfter(lines: SourceLine[], end: number): string[] {
+  return textsOf(lines.slice(end, end + CONTEXT_LINES_AFTER));
+}
+
 function buildPrompt(lines: SourceLine[], start: number, end: number): string {
   return JSON.stringify({
-    before: textsOf(lines.slice(Math.max(0, start - CONTEXT_LINES_BEFORE), start)),
+    before: contextBefore(lines, start),
     translate: lines.slice(start, end).map((line, i) => ({ id: start + i + 1, ...line })),
-    after: textsOf(lines.slice(end, end + CONTEXT_LINES_AFTER)),
+    after: contextAfter(lines, end),
   });
 }
 

@@ -232,6 +232,7 @@ Changes to `.env` need a restart of the addon.
 | `OPENAI_MODEL` | `gpt-6-luna` | OpenAI model that translates. `gpt-6.2-sol` writes shorter and more natural Polish, but costs about 16 times more. |
 | `OPENAI_PARALLEL` | `60` | How many requests one translation sends to OpenAI at the same time (1 to 100). |
 | `TRANSLATE_WITH` | | With both keys set, OpenAI translates. Set it to `gemini` to use Gemini instead. |
+| `TRANSLATIONS_DIR` | `translations` | Folder for finished translations. Empty means they are only kept in memory. The Windows service may write only to the default folder, unless you give its account access to another one. |
 | `GEMINI_API_KEY` | | Enables translation into Polish with Gemini. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model that translates. `gemini-3.6-flash` makes fewer gender mistakes, but needs a paid key to be fast enough. |
 | `GEMINI_PARALLEL` | `8` | How many requests one translation sends at the same time (1 to 30). With a paid key, `24` is much faster. |
@@ -346,8 +347,14 @@ Translated subtitles are synced like all others.
   "Polski", so the player does not start a translation by itself.
 - **The first time takes a while.** The text is sent to the service in many pieces
   at once. If the player stops waiting, the translation goes on: pick the
-  subtitle again a moment later. Finished pieces are kept in memory for a week,
-  or until the addon restarts.
+  subtitle again a moment later.
+- **You pay once per film.** Finished translations are stored in the
+  `translations` folder and stay there after a restart. The next time, the film
+  loads from there, also for another version of the video if the same subtitle is
+  used. Another model, or an update that changes the translation rules, means a
+  new translation. To have everything translated again, stop the addon and delete
+  the folder. The addon never deletes anything in it, but a film takes well under
+  1 MB.
 - **It is not free of mistakes.** The model sometimes picks the wrong gender or
   turns a polite "Pan" into "ty". Lines that it refuses stay in the source
   language. If that is more than one line in ten, the subtitle is not served.
@@ -584,6 +591,7 @@ src/
     openai.ts           OpenAI REST client
     gemini.ts           Gemini REST client
     request.ts          What both share: retries, errors, answer checks
+    store.ts            Finished translations on disk
   routes/
     subtitles.ts        Serves a subtitle as uploaded, aligned or translated
 service/

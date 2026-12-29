@@ -19,6 +19,7 @@ $Root = Split-Path $PSScriptRoot -Parent
 $Bin = Join-Path $PSScriptRoot 'bin'
 $Exe = Join-Path $Bin 'SubtitleSyncService.exe'
 $Logs = Join-Path $Root 'logs'
+$Translations = Join-Path $Root 'translations'
 
 function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 
@@ -55,7 +56,7 @@ try {
 Step "Compiling the service wrapper"
 $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64\v4*\csc.exe" | Select-Object -Last 1
 if (-not $csc) { throw "The .NET Framework 4 C# compiler was not found." }
-New-Item -ItemType Directory -Force -Path $Bin, $Logs | Out-Null
+New-Item -ItemType Directory -Force -Path $Bin, $Logs, $Translations | Out-Null
 & $csc.FullName /nologo /target:exe /platform:x64 /optimize "/out:$Exe" /reference:System.ServiceProcess.dll (Join-Path $PSScriptRoot 'SubtitleSyncService.cs')
 if ($LASTEXITCODE -ne 0) { throw "Compiling the service wrapper failed" }
 
@@ -86,11 +87,13 @@ if ($LASTEXITCODE -ne 0) { throw "Setting the service account failed" }
 # If the wrapper itself fails, Windows starts it again.
 sc.exe failure $Name reset= 86400 actions= restart/10000/restart/30000/restart/60000 | Out-Null
 
-Step "Granting $Account read access to the project and write access to logs\"
+Step "Granting $Account read access to the project and write access to logs\ and translations\"
 icacls $Root /grant "${Account}:(OI)(CI)RX" /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Granting read access failed" }
 icacls $Logs /grant "${Account}:(OI)(CI)M" /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Granting write access to logs failed" }
+icacls $Translations /grant "${Account}:(OI)(CI)M" /Q | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Granting write access to translations failed" }
 
 Step "Starting the service"
 Start-Service $Name

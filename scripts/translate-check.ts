@@ -18,6 +18,8 @@ const LINES = [
 ];
 
 async function main(): Promise<void> {
+  // A stored translation would hide whether the service answers.
+  process.env.TRANSLATIONS_DIR = "";
   const config = resolveConfig(undefined);
   if (!config.translator) {
     console.error("Neither OPENAI_API_KEY nor GEMINI_API_KEY is set in .env");
